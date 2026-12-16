@@ -1,0 +1,94 @@
+# 05 — FastAPI Endpoints, Testing & Deployment
+
+Dokumen ini mencakup kontrak HTTP API, strategi testing wajib, konfigurasi deployment Hugging Face Spaces, dan tahapan implementasi.
+
+---
+
+## 1. Kontrak Endpoint FastAPI (`app/api/`)
+
+| Method | Endpoint | Fungsi | Akses |
+| :---: | :--- | :--- | :--- |
+| `POST` | `/api/v1/recommend` | Menjalankan pipeline rekomendasi (validasi `UserRequestSchema`) | Publik (Frontend) |
+| `GET` | `/api/v1/recommend/{request_id}` | Mengambil hasil rekomendasi / status proses tersimpan | Publik (Frontend) |
+| `GET` | `/api/v1/vendors/{vendor_id}` | Mengambil profil & data kurasi/enrichment vendor tersimpan | Publik (Frontend) |
+| `GET` | `/api/v1/health` | Status kesehatan API, koneksi MongoDB, & status model loaded | Publik / Infra |
+| `GET` | `/api/v1/models` | Informasi versi aktif Model 1 & Model 2 dari `model_registry` | Publik / Admin |
+| `POST` | `/api/v1/shipping/quote` | Menghitung quote pengiriman untuk 1 vendor (testing/internal) | Internal / Dev |
+
+### 1.1 Strategi Sinkron vs Asynchronous (`202 Accepted`)
+- **Versi awal (Sync-first):** `POST /api/v1/recommend` mengembalikan hasil langsung jika total latency terjaga di bawah batas aman proxy Hugging Face Spaces (`<= 30` detik dengan budget enrichment ~20–22 detik).
+- **Siap migrasi Async (`202 Accepted`):** Sejak hari pertama, setiap request langsung dibuatkan `request_id` dan dicatat di koleksi `recommendation_logs` dengan status `processing` / `completed` / `failed`. Jika di pengujian latensi enrichment sering melampaui 30 detik, endpoint dapat diubah mengembalikan `202 Accepted` + `request_id` dan frontend melakukan polling ke `GET /api/v1/recommend/{request_id}` tanpa mengubah kontrak respons akhir.
+
+### 1.2 Aturan Penentuan `ApiResponseStatus`
+- `success`: Minimal 1 rekomendasi tersedia dan seluruh task enrichment pada vendor terpilih selesai tanpa kegagalan/skip kritis.
+- `partial_success`: Minimal 1 rekomendasi tersedia, namun sebagian task enrichment (website/product/shipping/synthesis) `failed`, `unavailable`, atau `skipped`.
+- `no_recommendation`: Tidak ada vendor berstatus `VALID` setelah internal retrieval maupun Google Maps fallback.
+- `validation_error` (HTTP `422`): Payload `UserRequestSchema` tidak valid (mis. total bobot $\neq 1.0$, koordinat di luar batas, `top_k > 3`).
+- `processing_error` (HTTP `500`): Kegagalan pada tahap kritis sebelum rekomendasi terbentuk (mis. MongoDB down atau gagal load model).
+
+---
+
+## 2. Matriks Testing Wajib (`tests/`)
+
+Agent implementasi wajib menulis unit dan integration test yang mencakup seluruh skenario berikut:
+
+| File Test | Skenario Uji | Kriteria Lulus |
+| :--- | :--- | :--- |
+| `test_schemas.py` | Bobot ranking $\neq 1.0$, `top_k > 3`, koordinat tidak valid, `item_value` kosong | Ditolak Pydantic (`ValidationError`); field opsional tetap `None` |
+| `test_retrieval.py` | Kandidat internal cukup vs tidak cukup; vendor sama muncul di MongoDB & Google Places | Fallback hanya jalan saat `VALID < target`; deduplikasi menyisakan 1 identitas |
+| `test_curation.py` | Output Model 1 (`VALID`, `UNCERTAIN`, `INVALID`); kandidat Google Maps dengan fitur parsial | `INVALID` dan `UNCERTAIN` tidak masuk ranking; input eksternal tidak crash |
+| `test_ranking.py` | Perubahan bobot user; vendor dengan `rating=None`; **Ranking Invariance Test** | Urutan berubah sesuai bobot; `(vendor_id, rank, ranking_score)` sebelum & sesudah enrichment identik |
+| `test_enrichment.py` | Website timeout; URL SSRF (`http://127.0.0.1`, `169.254.169.254`); harga tidak ditemukan; konten web berisi prompt injection | Task lain tetap selesai; SSRF diblokir; harga `None` & `not_found`; rank tidak berubah |
+| `test_shipping.py` | `weight` kosong; `item_value` kosong; provider belum aktif; API gagal; request duplikat | Mengembalikan `skipped` atau `failed` dengan alasan jelas; rekomendasi utama tetap returned; cache/idempotency mencegah hit ganda |
+| `test_graph.py` | End-to-end graph (mocked external APIs): normal, partial failure, dan zero valid vendors | Menghasilkan `success`, `partial_success`, dan `no_recommendation` sesuai jalur state |
+
+---
+
+## 3. Konfigurasi Deployment Hugging Face Spaces
+
+### 3.1 `Dockerfile` & Runtime
+- Port default Hugging Face Spaces adalah **`7860`**:
+  ```dockerfile
+  FROM python:3.11-slim
+  WORKDIR /app
+  COPY requirements.txt .
+  RUN pip install --no-cache-dir -r requirements.txt
+  COPY . .
+  EXPOSE 7860
+  CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]
+  ```
+- **Environment Variables (`.env.example`):**
+  - `GEMINI_API_KEY`
+  - `GEMINI_MODEL` (mis. `gemini-2.5-flash` atau model Gemini aktif sesuai konfigurasi)
+  - `MONGODB_URI`
+  - `MONGODB_DB_NAME`
+  - `GOOGLE_PLACES_API_KEY`
+  - `SHIPPING_PROVIDER` (opsional; default `"none"` / adapter disabled hingga dipilih)
+  - `SHIPPING_API_KEY` (opsional)
+  - `NOMINATIM_USER_AGENT` (mis. `procurement-recommender/1.0`)
+  - `REQUEST_TIMEOUT_SEC`
+
+---
+
+## 4. Roadmap Implementasi (8 Fase) & Pembagian Tim
+
+Jangan langsung membangun agent Gemini sebelum kontrak data, database, dan pipeline ML deterministik stabil.
+
+1. **Fase 1 — Contract & Foundation:** Pydantic schemas (`app/schemas/`), FastAPI skeleton, koneksi async MongoDB, logging & `request_id`, `/health`.
+2. **Fase 2 — Data Prep & Database:** Normalisasi dataset 120 vendor, import ke MongoDB dengan GeoJSON `[lon, lat]`, buat indeks (`2dsphere`, kategori, unique), dan repository layer.
+3. **Fase 3 — ML Inference Services:** Konfirmasi kolom fitur & artefak `.joblib` Model 1 + baseline Model 2, `model_loader.py` saat startup, unit test inferensi.
+4. **Fase 4 — Retrieval & Curation Workflow:** Internal retrieval, Google Places discovery fallback, normalisasi & deduplikasi, integrasi Model 1 & loop fallback pasca-kurasi.
+5. **Fase 5 — Ranking Workflow:** Implementasi formula normalisasi jarak, Bayesian rating, log review count, bobot dinamis, `freeze_recommendations`, dan uji *ranking invariance*.
+6. **Fase 6 — Enrichment & Shipment:** Google Places Details, `website_tool` (`ddgs` + `httpx` + `trafilatura` + SSRF guard), `product_extractor` (Gemini structured output), `district_tool` (device coords + Nominatim), `shipping_service` + `quota_service`.
+7. **Fase 7 — LangGraph End-to-End & Synthesis:** Rangkai seluruh graph (`builder.py`), staged parallel enrichment, Gemini `synthesis_agent`, `build_response`, dan fallback error handling.
+8. **Fase 8 — Testing & HF Spaces Deployment:** Jalankan seluruh test suite, uji kegagalan parsial & timeout, deploy Docker ke Hugging Face Spaces, dan integrasi dengan frontend.
+
+### Pembagian Peran Tim
+
+| Peran | Fokus Utama |
+| :--- | :--- |
+| **Data Scientist 1** | Cleaning dataset vendor, validasi label `keakuratan`, kualitas & kelengkapan atribut dataset |
+| **Data Scientist 2** | Feature engineering, pipeline `.joblib` Model 1 & parameter kalibrasi Model 2, evaluasi |
+| **AI Engineer 1** | FastAPI, Pydantic contracts, LangGraph state/edges/nodes, integrasi Model 1 & Model 2 |
+| **AI Engineer 2** | Tools gratis (`ddgs`, `httpx`, Nominatim), Google Places, Gemini prompts/structured output, `shipping_service` |
+| **Fullstack Developer** | MongoDB setup, integrasi geolocation device di frontend, konsumsi API, deployment bersama AI Engineer |
