@@ -22,6 +22,12 @@ ESSENTIAL_FIELD_MASK = ",".join(
         "places.websiteUri",
         "places.nationalPhoneNumber",
         "places.regularOpeningHours",
+        # Dibutuhkan normalisasi kandidat & aturan pre-kurasi external-rule-v1
+        # (business_status + tipe kategori). Tanpa field ini kandidat eksternal
+        # selalu kehilangan status operasional dan tipe tokonya.
+        "places.businessStatus",
+        "places.types",
+        "places.primaryTypeDisplayName",
     ]
 )
 DETAILS_FIELD_MASK = ",".join(

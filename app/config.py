@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     llm_api_key: str = ""
     llm_model: str = "google/gemini-2.5-flash"
+    # Opsional: model khusus sintesis penjelasan; kosong = pakai LLM_MODEL.
+    synthesis_model: str = ""
     hf_token: str = ""
     embedding_provider: str = "fastembed"
     embedding_base_url: str = "https://router.huggingface.co/hf-inference"

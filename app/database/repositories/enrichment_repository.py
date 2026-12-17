@@ -71,6 +71,21 @@ class EnrichmentRepository(BaseRepository):
                 return None
         return doc
 
+    async def list_by_vendor(
+        self, vendor_id: str, *, now: datetime | None = None
+    ) -> list[dict[str, Any]]:
+        """Semua cache enrichment yang masih berlaku milik satu vendor."""
+        cursor = self._collection.find({"vendor_id": vendor_id}, {"_id": 0})
+        docs = await cursor.to_list(length=None)
+        current = _ensure_utc(now or utcnow())
+        active: list[dict[str, Any]] = []
+        for doc in docs:
+            expires_at = doc.get("expires_at")
+            if expires_at is not None and _ensure_utc(expires_at) <= current:
+                continue
+            active.append(doc)
+        return active
+
     async def delete_result(self, vendor_id: str, task_type: str) -> bool:
         result = await self._collection.delete_one(
             {"vendor_id": vendor_id, "task_type": task_type}

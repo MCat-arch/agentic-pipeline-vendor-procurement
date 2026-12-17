@@ -202,8 +202,10 @@ class ApiCoIdShippingAdapter:
         async def attempt() -> httpx.Response:
             client = self._make_client()
             try:
+                # api.co.id Courier v2 membaca parameter dari query string;
+                # body JSON pada GET diabaikan gateway (dibalas HTTP 400).
                 return await client.request(
-                    "GET", url, headers=headers, json=body, timeout=self.timeout_sec
+                    "GET", url, headers=headers, params=body, timeout=self.timeout_sec
                 )
             finally:
                 if owns_client:

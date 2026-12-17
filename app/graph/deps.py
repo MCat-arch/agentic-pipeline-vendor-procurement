@@ -133,7 +133,7 @@ def get_default_dependencies() -> GraphDependencies:
         SynthesisAgent(
             api_key=llm_api_key,
             base_url=settings.llm_base_url,
-            model=settings.llm_model,
+            model=settings.synthesis_model or settings.llm_model,
             timeout_sec=min(
                 float(settings.request_timeout_sec),
                 max(15.0, settings.llm_extraction_timeout_sec * 1.5),

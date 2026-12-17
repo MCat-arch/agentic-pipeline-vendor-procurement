@@ -101,7 +101,7 @@ Untuk setiap vendor terpilih (maksimal 3):
    - Prioritas 2: `product_enrichment.unit_price * request.product.quantity` (hanya jika `unit_price` terverifikasi dan `match_status` bukan `not_matched`/`not_found`).
    - Jika `None`: `SKIPPED` (`ITEM_VALUE_NOT_AVAILABLE`).
 6. Cek cache `shipping_quotes` dengan `idempotency_key = sha256(origin, destination, weight_kg, item_value, date_bucket)`.
-7. Kirim maksimal **1 request** per vendor ke `GET https://use.api.co.id/courier/v2/rates` (header `x-api-co-id`, body JSON `{origin_district_code, destination_district_code, weight, item_value, insurance}`), normalisasi `data.rates` + `data.quote_id`, dan simpan ke `shipping_quotes`.
+7. Kirim maksimal **1 request** per vendor ke `GET https://use.api.co.id/courier/v2/rates` (header `x-api-co-id`, query params `origin_district_code`, `destination_district_code`, `weight`, `item_value`, `insurance` — API nyata mengabaikan body JSON pada GET), normalisasi `data.rates` + `data.quote_id`, dan simpan ke `shipping_quotes`.
 
 ### 4.2 `quota_service.py`
 Mencatat metrik setiap panggilan API eksternal (Places, Web Search, Shipping):

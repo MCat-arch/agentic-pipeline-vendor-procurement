@@ -5,6 +5,8 @@ from fastapi import FastAPI, Request
 from app.api.health import router as health_router
 from app.api.models import router as models_router
 from app.api.recommendation import router as recommendation_router
+from app.api.shipping import router as shipping_router
+from app.api.vendors import router as vendors_router
 from app.config import get_settings
 from app.models.model_loader import model_loader
 from app.utils.logging import configure_logging, get_logger
@@ -45,3 +47,5 @@ async def attach_request_id(request: Request, call_next):
 app.include_router(health_router)
 app.include_router(models_router)
 app.include_router(recommendation_router)
+app.include_router(vendors_router)
+app.include_router(shipping_router)

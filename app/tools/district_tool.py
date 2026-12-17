@@ -377,8 +377,11 @@ class DistrictTool:
             latitude, longitude, request_id=request_id, cache_key=key
         )
         address = raw.get("address") if isinstance(raw.get("address"), dict) else {}
-        district_name = None
-        for field in (
+        # Nominatim dapat mengembalikan kelurahan di ``village`` dan kecamatan
+        # di ``municipality`` (mis. Ketabang / Genteng di Surabaya). Tabel
+        # referensi memakai nama kecamatan, jadi semua kandidat dicoba berurutan
+        # dan hanya kode yang benar-benar ada di tabel yang dipakai.
+        primary_order = (
             "city_district",
             "district",
             "suburb",
@@ -386,11 +389,33 @@ class DistrictTool:
             "town",
             "quarter",
             "borough",
-        ):
+            "municipality",
+        )
+        # Urutan lookup: nama kecamatan (municipality) didahulukan sebelum
+        # kelurahan (village) karena tabel referensi memakai nama kecamatan.
+        lookup_order = (
+            "city_district",
+            "district",
+            "suburb",
+            "municipality",
+            "village",
+            "town",
+            "quarter",
+            "borough",
+        )
+        primary_names = [
+            str(address[field]).strip()
+            for field in primary_order
+            if address.get(field) and str(address[field]).strip()
+        ]
+        district_name = primary_names[0] if primary_names else None
+        candidates: list[str] = []
+        for field in lookup_order:
             value = address.get(field)
             if value:
-                district_name = str(value).strip()
-                break
+                text = str(value).strip()
+                if text and text not in candidates:
+                    candidates.append(text)
         city = None
         for field in ("city", "regency", "county", "state_district", "municipality"):
             value = address.get(field)
@@ -402,10 +427,19 @@ class DistrictTool:
         state = address.get("state") or address.get("region")
         postcode = address.get("postcode")
 
-        district_code, mapping_source = self._lookup_code(district_name, city)
+        district_code: Optional[str] = None
+        mapping_source = "unmapped"
+        matched_district_name: Optional[str] = None
+        for candidate in candidates or ([district_name] if district_name else []):
+            code, source = self._lookup_code(candidate, city)
+            if code:
+                district_code, mapping_source = code, source
+                matched_district_name = candidate
+                break
         resolved_at = datetime.now(timezone.utc)
         payload: dict[str, Any] = {
             "district_name": district_name,
+            "matched_district_name": matched_district_name,
             "city": city,
             "state": state,
             "postcode": postcode,

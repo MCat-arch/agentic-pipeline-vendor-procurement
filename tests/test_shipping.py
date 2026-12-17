@@ -403,16 +403,19 @@ async def test_adapter_get_rates_uses_get_header_and_normalizes_data():
     def handler(request: httpx.Request) -> httpx.Response:
         captured.append(request)
         assert request.method == "GET"
-        assert str(request.url) == "https://use.api.example/courier/v2/rates"
+        assert request.url.path == "/courier/v2/rates"
+        assert request.url.host == "use.api.example"
         assert request.headers["x-api-co-id"] == "secret-key"
-        body = json.loads(request.content)
+        # api.co.id membaca parameter dari query string, bukan body GET.
+        body = dict(request.url.params)
         assert body == {
             "origin_district_code": "ORIGIN-01",
             "destination_district_code": "DEST-01",
-            "weight": 2.0,
-            "item_value": 100000.0,
-            "insurance": True,
+            "weight": "2.0",
+            "item_value": "100000.0",
+            "insurance": "true",
         }
+        assert request.content == b""
         return httpx.Response(
             200,
             json={

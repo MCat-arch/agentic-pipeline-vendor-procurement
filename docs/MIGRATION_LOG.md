@@ -87,3 +87,88 @@
 - Percobaan `POST /api/v1/recommend` live pertama (`request_id` `b6cd620b-8f6d-4d95-9ad0-9dad7f4500ce`) mengembalikan HTTP 500 `processing_error` karena dua bug: (1) `.env` punya typo `EMBEDDING_MODEL` tanpa akhiran `-2`, (2) PyMongo 4.20.3 membuat `AsyncCollection.aggregate` coroutine sehingga `cursor.to_list()` gagal. Keduanya sudah diperbaiki: baris `.env` dikoreksi ke nama model lengkap dan `aggregate_to_list` ditambahkan di `app/database/repositories/base.py` serta dipakai di `VendorRepository.find_nearby` dan `vector_search`.
 - Ditambahkan regression test `test_vendor_aggregate_supports_coroutine_aggregate_pymongo_4_20`; seluruh test kini 98 lulus.
 - Percobaan live ulang setelah perbaikan belum berhasil karena koneksi TLS ke ketiga host shard Atlas di-reset (`ConnectionResetError [WinError 10054]` / `SSL handshake failed [WinError 64]`). TCP ke port 27017 tersambung, tetapi TLS ditutup sebelum handshake selesai; percobaan berulang melalui PyMongo dan socket TLS langsung menunjukkan gejala yang sama. Jadi verifikasi end-to-end live terhadap Atlas masih tertunda karena gangguan jaringan/Atlas, bukan karena error aplikasi yang terlihat.
+
+## 2026-12-17 - Tahap 04: Tools Enrichment, Shipping, dan Penyelesaian Cap Tahap 04
+
+### Ringkasan Perubahan
+- `app/graph/nodes/enrichment.py`: timeout Stage A/B kini diambil dari `Settings` (`ENRICHMENT_TOTAL_BUDGET_SEC`, `PLACES_TIMEOUT_SEC`, `WEB_SEARCH_FETCH_TIMEOUT_SEC`, `LLM_EXTRACTION_TIMEOUT_SEC`, `SHIPPING_TIMEOUT_SEC`) alih-alih konstanta tetap. Ditambahkan total budget tahap enrichment (docs/04 §2): Stage A dibatasi `asyncio.wait(tasks, timeout=budget)`, sisa task dibatalkan dan menjadi status eksplisit `TIMEOUT`; Stage B memakai sisa deadline yang sama dan melewati vendor dengan alasan `ENRICHMENT_BUDGET_EXCEEDED` bila budget habis. Metadata `enrichment_metadata.budget` mencatat `total_budget_sec`, `deadline_epoch`, dan durasi.
+- `app/tools/places_tool.py`: `ESSENTIAL_FIELD_MASK` ditambah `places.businessStatus`, `places.types`, `places.primaryTypeDisplayName` agar kandidat eksternal & aturan `external-rule-v1` mendapat status operasional dan tipe toko (sebelumnya field ini tidak pernah dikirim API).
+- `scripts/build_district_code_mapping.py` + `data/district_code_mapping.json`: tabel referensi 7.285 kecamatan (kode 6 digit dari sumber terbuka wilayah.id) untuk `DistrictTool`; `_lookup_code` tetap `unmapped` bila kecamatan tidak ada di tabel (tidak mengarang kode).
+- `.env` proyek disalin dari `D:\ASAH\Capstone\agentic\envv.env` (tidak di-commit; `.gitignore` sudah memuat `.env` dan `.venv/`).
+- Test baru `tests/test_enrichment_budget.py` (budget total, timeout Settings, field mask Places, mapping kecamatan).
+
+### Catatan / Belum Diverifikasi
+- Panggilan live Google Places, Nominatim, api.co.id, website fetch, dan LLM belum diverifikasi dari mesin ini; seluruh verifikasi memakai mock/unit test.
+- `place_to_vendor_candidate` tetap mengisi `keyword` dari kategori sehingga `external-rule-v1` praktis hanya aktif bila kandidat eksternal datang tanpa teks kategori; perilaku ini dipertahankan agar kompatibel dengan test yang ada.
+
+## 2026-12-17 - Tahap 05: Endpoint Tambahan, Health DB, Dockerfile, README, Verifikasi
+
+### Ringkasan Perubahan
+- `app/api/vendors.py` (baru): `GET /api/v1/vendors/{vendor_id}` mengembalikan profil vendor tervalidasi `VendorSchema` (tanpa `embedding`/`embedding_text`) + riwayat kurasi + cache enrichment yang masih berlaku; 404 bila tidak ada, 503 bila MongoDB gagal, 500 bila dokumen tidak valid.
+- `app/api/shipping.py` (baru): `POST /api/v1/shipping/quote` untuk satu vendor (internal/testing), memakai `ShippingService` dengan adapter api.co.id hanya bila `SHIPPING_API_KEY` terisi dan provider bukan `none`; respons `ShippingResponseSchema`.
+- `app/database/repositories/{curation,enrichment}_repository.py`: ditambah `list_by_vendor` (enrichment memfilter `expires_at`).
+- `app/api/health.py`: `GET /api/v1/health` kini menyertakan `database` (`connected`, `status`, `database`, `reason` opsional) dengan ping MongoDB timeout 1,5 detik; kegagalan DB tidak membuat endpoint health gagal.
+- `app/main.py`: registrasi router `vendors` dan `shipping`.
+- `Dockerfile` + `.dockerignore` + `README.md` (root): image `python:3.11-slim`, uvicorn port `7860`, dokumentasi struktur, env, endpoint, test, deployment.
+- Test baru `tests/test_api_vendors_shipping.py` (profil vendor, cache kedaluwarsa, quote shipping, validasi 422/404, health database).
+- Verifikasi lokal: `.venv\Scripts\python -m pytest -q` → **146 passed**.
+
+### Catatan / Belum Diverifikasi
+- `/api/v1/models` masih membaca metadata artefak `.joblib`, belum koleksi `model_registry` (disengaja agar tetap jalan saat MongoDB tidak terjangkau).
+- End-to-end live dengan MongoDB Atlas, OpenRouter, Google Places, Nominatim, api.co.id, dan fastembed belum dapat diuji karena akses jaringan/kredensial dari lingkungan ini; docker build juga belum dijalankan.
+- `requirements.txt` belum menyertakan `pandas` (dibutuhkan `model_loader` saat memuat artefak scikit-learn yang dilatih dengan DataFrame); lingkungan `.venv` lokal sudah memasang pandas 3.1.2 agar artefak dapat dimuat. Perlu diputuskan apakah ditambahkan ke requirements/deployment.
+
+## 2026-12-17 - Verifikasi Live End-to-End (Atlas, api.co.id, Nominatim, Places, OpenRouter, FastEmbed)
+
+### Perbaikan dari Temuan Uji Live
+- `app/tools/district_tool.py`: Nominatim nyata mengembalikan kelurahan di `village` (mis. `Ketabang`) dan kecamatan di `municipality` (mis. `Genteng`). Sebelumnya hanya `village` yang dicari ke tabel sehingga hasil `unmapped`. Kini `district_name` tetap mengikuti urutan lama, tetapi lookup mencoba kandidat berurutan dengan `municipality` didahulukan; hanya kode yang ada di tabel yang dipakai (`matched_district_name` ditambahkan ke payload).
+- `app/tools/shipping_adapter.py`: api.co.id Courier v2 mengabaikan body JSON pada GET dan membalas HTTP 400; parameter kini dikirim sebagai query string (`params`). Test adaptor dan `docs/04` disesuaikan.
+- `app/services/shipping_service.py`: `request_id=None` tidak lagi menimpa `request_id` pada payload adapter.
+- `.env`: `LLM_MODEL` yang sebelumnya `z-ai/glm-latest:free` (ditolak OpenRouter: bukan model ID valid) diganti `z-ai/glm-5.3:free`; ditambah `LLM_EXTRACTION_TIMEOUT_SEC=35`, `ENRICHMENT_TOTAL_BUDGET_SEC=60`, `WEB_SEARCH_FETCH_TIMEOUT_SEC=15` karena model reasoning memerlukan ~20–26 detik untuk structured output.
+- Test baru: `test_district_tool_falls_back_from_kelurahan_to_kecamatan`; total **147 passed**.
+
+### Hasil Verifikasi Live
+- `GET /api/v1/health` → 200, `database.connected=true` (`procurement_recommender`), model curation & ranking termuat.
+- `GET /api/v1/vendors/VND-46668936` → 200 berisi dokumen asli Atlas (nama "Aisyah Sarung Premium"); ID tidak ada → 404; `embedding` tidak dikembalikan.
+- `POST /api/v1/shipping/quote` (vendor di atas, tujuan Surabaya) → 200 `status=available`, 19 tarif nyata dari api.co.id (termurah Sicepat HALU Rp9.100); panggilan kedua mengembalikan `quote_id` sama dari cache `shipping_quotes` di Atlas. Dokumen cache baru (1) tersimpan di koleksi `shipping_quotes`.
+- MongoDB Atlas: 120 vendor, koleksi `shipping_quotes` baru berisi 1 dokumen; `recommendation_logs` tetap 1.
+- Atlas Vector Search + FastEmbed: query "sarung premium" → vektor 384 dim, 3 kandidat internal teratas (skor cosine 0.7226/0.6937/0.6924). Model 1 live memberi `VALID` (confidence 0.6907).
+- Google Places `places:searchText` → 200, 1 hasil `OPERATIONAL`.
+- OpenRouter: model `z-ai/glm-5.3:free` → 200; `ProductExtractor` structured output berhasil mengekstrak harga 85000 & berat 250 g (26 detik).
+- Nominatim reverse geocode → 200 (kadang ~10 detik; percobaan pertama shipping sempat timeout 8 detik lalu berhasil pada percobaan berikutnya).
+
+### Belum Diverifikasi / Catatan
+- `POST /api/v1/recommend` live tidak dijalankan agar tidak menambah dokumen ke koleksi produksi (`recommendation_logs`, `vendor_curation`, `vendor_enrichment`); integrasi komponennya diuji terpisah secara read-only.
+- WebsiteTool (ddgs + fetch halaman nyata) tidak diuji live terhadap situs vendor.
+- Docker build belum dijalankan.
+
+## 2026-12-17 - Verifikasi Lanjutan: E2E Recommendation, WebsiteTool, Docker
+
+### Perubahan Konfigurasi / Kode
+- `app/config.py` + `app/graph/deps.py` + `.env.example`: setting opsional `SYNTHESIS_MODEL` (kosong = ikut `LLM_MODEL`). `LLM_MODEL=z-ai/glm-5.3:free` tetap dipakai untuk ekstraksi produk (26 dtk), sedangkan sintesis memakai `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` (26 dtk) karena model pertama butuh ~81 dtk untuk sintesis.
+- `.env`: `REQUEST_TIMEOUT_SEC=60`; `SYNTHESIS_MODEL` ditambahkan.
+- `Dockerfile`: `ARG PIP_INDEX_URL` / `PIP_TRUSTED_HOST` (default PyPI resmi) agar build bisa memakai mirror saat PyPI lambat.
+- Total test tetap **147 passed**.
+
+### 1. End-to-End `POST /api/v1/recommend`
+- Pengujian memakai database terpisah `procurement_recommender_e2e_test` di cluster Atlas yang sama: 120 dokumen `vendors` disalin, indeks standar + `vendor_vector_index` dibuat lewat `scripts/init_mongodb_indexes.py`, server dijalankan di port 7861 dengan `MONGODB_DB_NAME=procurement_recommender_e2e_test`.
+- Request: `category=sarung`, `keyword=sarung`, `quantity=2`, lokasi `(-7.2575, 112.7521)`, radius 15 km, `top_k=3`, shipping aktif (1.500 g, Rp200.000), bahasa `id`.
+- Hasil (HTTP 200, 36 dtk, `request_id=24341639-7e0c-4350-b213-88f8c40972cc`): `status=partial_success`, 3 rekomendasi internal:
+  1. `VND-FB36CAEF` Surya Baru — skor 0.901843
+  2. `VND-91D65687` Grosir Sarung Murah Mili rezeki — skor 0.890731
+  3. `VND-680ACA32` Toko Sarung Donggala Abdillah — skor 0.840409
+- Retrieval `vector_search` 30 kandidat; curation Model 1: 25 VALID, 3 UNCERTAIN, 2 INVALID, disimpan ke `vendor_curation`; ranking dibekukan (`frozen=true`, invariant lolos); discovery tidak dipanggil. Enrichment: business sukses (district code 357812/357806/357807), product `partially_matched` (Surya Baru, harga/berat null) dan `not_found` (dua lainnya), shipping `available` (19 tarif). `status=partial_success` karena data produk tidak lengkap, `error_count=0`.
+- Sintesis memakai LLM nyata (`synthesis.source=llm`) dan menjelaskan urutan, jarak, serta keterbatasan data; `GET /api/v1/recommend/{id}` mengembalikan hasil yang sama dari log.
+- `GET /recommend/{id}` dan koleksi uji (`recommendation_logs` 3, `vendor_curation` 33, `vendor_enrichment` 19, `shipping_quotes` 4) berfungsi. Database uji sudah dihapus; database produksi tidak berubah (`vendors` 120, `recommendation_logs` 1, `shipping_quotes` 1).
+- Catatan: bila indeks `vendor_vector_index` belum ada di suatu database, `$vectorSearch` mengembalikan 0 dokumen tanpa error sehingga graph diam-diam memakai discovery Google Places; pastikan `scripts/init_mongodb_indexes.py` dijalankan di database baru.
+
+### 2. WebsiteTool Live
+- Fetch langsung berhasil (HTTP 200) untuk 4 homepage: `suryabaru.id`, `grosirsarungwadimordisurabaya.wordpress.com`, `tokosarungssbsurabaya.framer.website`, `sarung.org` (0,5–0,8 dtk, 606–3.243 karakter, tanpa harga eksplisit di homepage).
+- Gagal/konten kosong: `business.google.com/website/sarung-murah-grosir//` → HTTP 404; `shopee.co.id/hssbatik` dan `tiktok.com/@waroengsarungg` → HTTP 200 tetapi hanya shell JS 41 dan 14 karakter.
+- Ekstraksi LLM atas teks nyata `suryabaru.id` → `partially_matched`, `unit_price=null`, `weight_per_unit_gram=null`, `missing_fields` eksplisit (harga, stok, berat, dll.); tidak ada angka yang dikarang.
+- Fallback pencarian web (`ddgs`/`duckduckgo-search`) belum andal: `duckduckgo-search` mengembalikan hasil tidak relevan, `ddgs` mengembalikan URL relatif `/go/v1/...` yang ditolak SSRF guard. Tidak diubah; dicatat sebagai keterbatasan.
+
+### 3. Docker
+- `docker build -t procurement-recommender:test .` berhasil (exit 0) memakai `--build-arg PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple --build-arg PIP_TRUSTED_HOST=mirrors.aliyun.com`; percobaan pertama dengan PyPI default macet saat mengunduh wheel. Ukuran image 1,16 GB.
+- Container dijalankan dengan `--env-file .env -p 7860:7860`; `GET /api/v1/health` → 200, `database.connected=true` ke Atlas, model curation & ranking termuat; `GET /api/v1/vendors/VND-46668936` → 200. `.env` tidak ada di dalam image. `pandas 3.1.2`, `scikit-learn 1.6.1`, `fastembed 0.10.0`, `onnxruntime 1.32.0` terpasang. Container uji sudah dihentikan dan dihapus.
+- Docker Desktop engine dinyalakan dari kondisi mati untuk pengujian ini.

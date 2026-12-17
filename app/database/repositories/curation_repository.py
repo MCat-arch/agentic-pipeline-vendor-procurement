@@ -58,6 +58,15 @@ class CurationRepository(BaseRepository):
         cursor = self._collection.find(query, {"_id": 0}).limit(limit)
         return await cursor.to_list(length=limit)
 
+    async def list_by_vendor(self, vendor_id: str) -> list[dict[str, Any]]:
+        """Semua hasil kurasi milik satu vendor (lintas kategori)."""
+        cursor = (
+            self._collection.find({"vendor_id": vendor_id}, {"_id": 0}).sort(
+                "category", 1
+            )
+        )
+        return await cursor.to_list(length=None)
+
     async def list_valid(self, category: str, *, limit: int = 100) -> list[dict[str, Any]]:
         return await self.list_by_status(
             CurationStatus.VALID, category=category, limit=limit

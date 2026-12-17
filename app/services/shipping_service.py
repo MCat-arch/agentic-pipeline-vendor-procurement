@@ -314,7 +314,9 @@ class ShippingService:
 
         # 7. Maksimal 1 request per vendor per idempotency key.
         payload = shipping_request.model_dump()
-        payload["request_id"] = request_id
+        # Teruskan request_id bila ada (tanpa menimpa dengan None).
+        if request_id:
+            payload["request_id"] = request_id
         try:
             normalized = await self.adapter.get_rates(payload)
         except Exception as exc:  # noqa: BLE001 - kegagalan provider tidak fatal
