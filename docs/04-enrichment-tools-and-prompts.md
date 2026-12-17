@@ -70,7 +70,7 @@ Tidak semua fungsi harus diekspos sebagai tool yang bisa dipanggil bebas oleh Ge
 | `website_tool.py` | `ddgs` (`duckduckgo-search`) + `httpx` + `trafilatura` / `beautifulsoup4` | Python (`product_enrichment`) | Gunakan domain/website resmi vendor terlebih dahulu; `ddgs` hanya sebagai fallback pencarian katalog. Terapkan **SSRF guard** sebelum fetch URL |
 | `product_tool.py` | Gemini `with_structured_output` (`ProductExtractionSchema`) | Python (`product_enrichment`) | Bungkus teks website dalam `<untrusted_vendor_page>`; ekstrak harga, satuan, MOQ, berat, dan `match_status` |
 | `district_tool.py` | Cache MongoDB + OpenStreetMap **Nominatim** (`geopy` / `httpx`) | Python (`business` & `user_location` prep) | Reverse geocoding koordinat device user & koordinat vendor ke wilayah administratif (kecamatan/kota). Hormati `User-Agent` & batas rate Nominatim (`<= 1 req/sec`) + cache hasil di MongoDB |
-| `shipping_adapter.py` | `ShippingProviderAdapter` (Interface Python) | Python (`shipping_service`) | **Tidak diekspos ke Gemini.** Saat provider kurir final belum dipilih, adapter mengembalikan status `skipped` (`PROVIDER_NOT_CONFIGURED`) atau memakai mode konfigurasi sandbox |
+| `shipping_adapter.py` | `api.co.id` Courier v2 (`GET https://use.api.co.id/courier/v2/rates`, header `x-api-co-id`) | Python (`shipping_service`) | **Tidak diekspos ke LLM.** Otomatis `skipped` jika `SHIPPING_API_KEY` kosong atau input tidak lengkap |
 
 ### 3.1 Detail Resolusi Lokasi Device User & `district_code`
 1. **Lokasi Device User (`user_location`):**
@@ -91,17 +91,17 @@ Untuk setiap vendor terpilih (maksimal 3):
 1. Jika `not request.shipping.enabled`: kembalikan `ShippingStatus.NOT_REQUESTED`.
 2. Jika provider adapter belum dikonfigurasi/aktif: kembalikan `ShippingStatus.SKIPPED` dengan alasan `PROVIDER_NOT_CONFIGURED`.
 3. Periksa `origin_district_code` (dari vendor/Stage A) dan `destination_district_code` (dari `user_location`/Stage A). Jika salah satu kosong: `SKIPPED` (`DISTRICT_CODE_NOT_AVAILABLE`).
-4. Tentukan berat per unit (`weight_per_unit_gram`):
-   - Prioritas 1: input eksplisit `request.shipping.weight_per_unit_gram`.
-   - Prioritas 2: hasil terverifikasi `product_enrichment.weight_per_unit_gram`.
+4. Tentukan berat total (`total_weight_gram`) lalu konversi ke `weight_kg` (`max(1, math.ceil(total_weight_gram / 1000))` atau sesuai aturan pembulatan kg kurir):
+   - Prioritas 1: input eksplisit `request.shipping.total_weight_gram`.
+   - Prioritas 2: `request.shipping.weight_per_unit_gram * request.product.quantity`.
+   - Prioritas 3: `product_enrichment.weight_per_unit_gram * request.product.quantity`.
    - Jika masih `None`: `SKIPPED` (`WEIGHT_NOT_AVAILABLE`).
-5. Hitung `total_weight_gram = weight_per_unit_gram * request.product.quantity`.
-6. Tentukan nilai barang (`item_value_idr`):
+5. Tentukan nilai barang (`item_value`):
    - Prioritas 1: `request.shipping.item_value_idr`.
    - Prioritas 2: `product_enrichment.unit_price * request.product.quantity` (hanya jika `unit_price` terverifikasi dan `match_status` bukan `not_matched`/`not_found`).
-   - Jika `None` dan provider mewajibkan nilai barang: `SKIPPED` (`ITEM_VALUE_NOT_AVAILABLE`).
-7. Cek cache `shipping_quotes` dengan `idempotency_key = sha256(origin, destination, total_weight_gram, item_value_idr, date_bucket)`.
-8. Kirim maksimal **1 request** per vendor via `ShippingProviderAdapter`, normalisasi tarif, dan simpan ke `shipping_quotes`.
+   - Jika `None`: `SKIPPED` (`ITEM_VALUE_NOT_AVAILABLE`).
+6. Cek cache `shipping_quotes` dengan `idempotency_key = sha256(origin, destination, weight_kg, item_value, date_bucket)`.
+7. Kirim maksimal **1 request** per vendor ke `GET https://use.api.co.id/courier/v2/rates` (header `x-api-co-id`, body JSON `{origin_district_code, destination_district_code, weight, item_value, insurance}`), normalisasi `data.rates` + `data.quote_id`, dan simpan ke `shipping_quotes`.
 
 ### 4.2 `quota_service.py`
 Mencatat metrik setiap panggilan API eksternal (Places, Web Search, Shipping):
@@ -110,7 +110,7 @@ Mencatat metrik setiap panggilan API eksternal (Places, Web Search, Shipping):
 
 ---
 
-## 5. Desain Prompt Gemini (`app/agents/`)
+## 5. Desain Prompt LLM via OpenRouter (`app/agents/`)
 
 ### 5.1 Product Extraction (`product_extractor.py`)
 Gunakan `llm.with_structured_output(ProductExtractionSchema)`.

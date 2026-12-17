@@ -2,15 +2,15 @@
 
 ## 1. Tujuan Sistem
 
-Membangun *decision-support system* untuk rekomendasi vendor pengadaan barang berbasis **FastAPI + LangGraph + LangChain + Gemini + MongoDB + Python ML (`.joblib`)**.
+Membangun *decision-support system* untuk rekomendasi vendor pengadaan barang berbasis **FastAPI + LangGraph + LangChain + OpenRouter (OpenAI-compatible LLM & Embedding) + MongoDB Atlas Vector Search + Python ML (`.joblib`)**.
 
 Sistem ini **bukan sistem transaksi**: sistem tidak melakukan pemesanan atau pembayaran otomatis, melainkan:
-1. Mengambil kandidat vendor dari database internal (MongoDB) berdasarkan kategori dan lokasi pengguna (koordinat dari device user).
-2. Menjalankan fallback pencarian eksternal (Google Maps / Places) jika kandidat valid internal belum mencukupi.
+1. Mengambil kandidat vendor dari **MongoDB Atlas Vector Search** (`$vectorSearch` pada embedding vendor) dan filter jarak dari lokasi device pengguna.
+2. Menjalankan fallback pencarian eksternal (Google Maps / Places) jika kandidat valid internal belum mencukupi, lalu menormalisasi hasilnya ke **13 kolom dataset standar**.
 3. Menyaring kandidat menggunakan **Model 1 (Curation)**.
-4. Mengurutkan vendor valid berdasarkan preferensi bobot pengguna menggunakan **Model 2 (Ranking)** dan memilih **maksimal 3 vendor terbaik**.
+4. Mengurutkan vendor valid berdasarkan preferensi bobot pengguna menggunakan **Model 2 (Ranking CBF)** dan memilih **maksimal 3 vendor terbaik**.
 5. Mengunci urutan rekomendasi (*ranking freeze*), lalu menjalankan **Staged Parallel Enrichment** (Business, Product, Shipping).
-6. Menyusun penjelasan berbasis fakta tervalidasi menggunakan **Gemini** dengan *structured output*.
+6. Menyusun penjelasan berbasis fakta tervalidasi menggunakan **LLM (OpenRouter)** dengan *structured output*.
 
 ---
 
@@ -18,12 +18,12 @@ Sistem ini **bukan sistem transaksi**: sistem tidak melakukan pemesanan atau pem
 
 | Komponen | Pilihan Teknologi | Catatan |
 | :--- | :--- | :--- |
-| LLM Utama | Gemini API (`langchain-google-genai`) | Hanya untuk ekstraksi data tidak terstruktur & sintesis penjelasan |
+| LLM & Embedding | OpenRouter API (`langchain-openai`, OpenAI-compatible) | Default OpenRouter; mudah switch ke Hugging Face Inference / Groq / Gemini via `.env` |
 | Workflow Orchestration | LangGraph | Mengelola state, percabangan, loop fallback, dan staged enrichment |
 | LLM & Tool Integration | LangChain | Structured output & interface tools terbatas |
 | Backend API | FastAPI (Python 3.11+) | Dideploy pada Hugging Face Spaces (port `7860`) |
-| Database | MongoDB (`AsyncMongoClient` / `motor`) | Gunakan driver async agar tidak memblokir event loop FastAPI |
-| Model ML | `scikit-learn` / `joblib` | Model 1 (Curation) & Model 2 (Ranking baseline/scoring) |
+| Database & Vector | MongoDB Atlas (`AsyncMongoClient` + `$vectorSearch`) | Driver async; menyimpan 13 kolom dataset + GeoJSON `2dsphere` + `embedding` vector |
+| Model ML | `scikit-learn` / `joblib` | Model 1 (`firaza_vendor_classifier.joblib`) & Model 2 (`vendor_cbf_artifact.joblib`) |
 | Web Search (Free) | DuckDuckGo Search (`ddgs`) | Gratis, tanpa API key, dilengkapi rate-limit & timeout |
 | Web Fetch & Extract (Free) | `httpx` + `trafilatura` / `beautifulsoup4` | Ringan untuk HF Spaces, dilengkapi proteksi SSRF |
 | Location & Geocoding (Free) | Device Geolocation (`lat`, `lon`) + Nominatim (OSM) | Koordinat langsung dari device user; reverse geocoding gratis untuk wilayah |
@@ -52,13 +52,13 @@ Mengendalikan alur eksekusi dan state:
 - Eksekusi paralel yang terkontrol pada tahap enrichment.
 - Penanganan kegagalan parsial (*graceful degradation*) tanpa menjatuhkan seluruh request.
 
-### 3.3 Gemini / LangChain LLM
+### 3.3 LLM / LangChain (`OpenRouter` / OpenAI-compatible)
 Mengolah informasi tidak terstruktur saja:
 - Ekstraksi spesifikasi, harga, satuan, dan kecocokan produk dari konten halaman web vendor.
 - Ekstraksi informasi bisnis tambahan jika sumber tidak terstruktur.
 - Menyusun ringkasan dan perbandingan rekomendasi akhir berdasarkan JSON tervalidasi.
 
-**Larangan Keras untuk Gemini:**
+**Larangan Keras untuk LLM:**
 - Tidak menentukan apakah vendor `VALID` atau `INVALID`.
 - Tidak menghitung atau mengubah `rank` maupun `ranking_score`.
 - Tidak menambahkan vendor di luar daftar `selected_vendors`.
@@ -129,8 +129,6 @@ procurement-recommender/
 │   │   ├── quota_service.py
 │   │   └── response_service.py
 │   ├── models/
-│   │   ├── curation_model.joblib
-│   │   ├── ranking_model.joblib
 │   │   └── model_loader.py
 │   ├── database/
 │   │   ├── mongodb.py
@@ -148,6 +146,11 @@ procurement-recommender/
 │       ├── concurrency.py
 │       ├── logging.py
 │       └── provenance.py
+├── models/                               # Artefak ML (.joblib) di root project
+│   ├── curation/
+│   │   └── firaza_vendor_classifier.joblib
+│   └── ranking-cbf/
+│       └── vendor_cbf_artifact.joblib
 ├── docs/
 ├── tests/
 ├── requirements.txt

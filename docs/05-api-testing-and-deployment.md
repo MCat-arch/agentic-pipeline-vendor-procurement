@@ -58,8 +58,11 @@ Agent implementasi wajib menulis unit dan integration test yang mencakup seluruh
   CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]
   ```
 - **Environment Variables (`.env.example`):**
-  - `GEMINI_API_KEY`
-  - `GEMINI_MODEL` (mis. `gemini-2.5-flash` atau model Gemini aktif sesuai konfigurasi)
+  - `LLM_BASE_URL` (default `https://openrouter.ai/api/v1`; bisa diganti ke `https://router.huggingface.co/v1` atau provider OpenAI-compatible lain)
+  - `OPENROUTER_API_KEY` (atau `LLM_API_KEY` / `EMBEDDING_API_KEY`)
+  - `LLM_MODEL` (mis. `google/gemini-2.5-flash` atau model `:free` / open-weights di OpenRouter)
+  - `EMBEDDING_MODEL` (mis. `openai/text-embedding-3-small`)
+  - `EMBEDDING_DIMENSIONS` (mis. `1536`, harus sama dengan Atlas Vector Search Index)
   - `MONGODB_URI`
   - `MONGODB_DB_NAME`
   - `GOOGLE_PLACES_API_KEY`
@@ -75,7 +78,7 @@ Agent implementasi wajib menulis unit dan integration test yang mencakup seluruh
 Jangan langsung membangun agent Gemini sebelum kontrak data, database, dan pipeline ML deterministik stabil.
 
 1. **Fase 1 — Contract & Foundation:** Pydantic schemas (`app/schemas/`), FastAPI skeleton, koneksi async MongoDB, logging & `request_id`, `/health`.
-2. **Fase 2 — Data Prep & Database:** Normalisasi dataset 120 vendor, import ke MongoDB dengan GeoJSON `[lon, lat]`, buat indeks (`2dsphere`, kategori, unique), dan repository layer.
+2. **Fase 2 — Data Prep, Vector Seeding & Database:** Parse `link_gmaps` dataset 120 vendor (`lat`, `lon`, `place_id`), buat `embedding_text` + vector via OpenRouter, upsert ke MongoDB Atlas, buat indeks `2dsphere` & Atlas Vector Search (`vendor_vector_index`), dan repository layer.
 3. **Fase 3 — ML Inference Services:** Konfirmasi kolom fitur & artefak `.joblib` Model 1 + baseline Model 2, `model_loader.py` saat startup, unit test inferensi.
 4. **Fase 4 — Retrieval & Curation Workflow:** Internal retrieval, Google Places discovery fallback, normalisasi & deduplikasi, integrasi Model 1 & loop fallback pasca-kurasi.
 5. **Fase 5 — Ranking Workflow:** Implementasi formula normalisasi jarak, Bayesian rating, log review count, bobot dinamis, `freeze_recommendations`, dan uji *ranking invariance*.

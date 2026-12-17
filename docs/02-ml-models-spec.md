@@ -4,10 +4,10 @@ Dokumen ini menjadi kontrak teknis bersama antara **Data Scientist** (pembuat ar
 
 ---
 
-## 1. Model 1 — Vendor Curation (`.joblib`)
+## 1. Model 1 — Vendor Curation (`models/curation/firaza_vendor_classifier.joblib`)
 
 ### 1.1 Tujuan & Output
-Model 1 mengklasifikasikan apakah pasangan `(vendor, category)` layak masuk kandidat rekomendasi berdasarkan data vendor dan kecocokan kategori.
+Model 1 (`models/curation/firaza_vendor_classifier.joblib`) bertugas pada **tahap awal filtering/kurasi vendor** (termasuk kandidat dari Google Maps fallback maupun database internal) untuk mengklasifikasikan apakah pasangan `(vendor, category)` layak masuk kandidat rekomendasi.
 
 Pemetaan label `keakuratan` dari dataset ke status sistem:
 
@@ -36,8 +36,9 @@ Output inferensi per vendor harus direkam dalam format:
 
 Dataset internal awal (120 vendor) dan hasil Google Places API memiliki kelengkapan kolom yang berbeda. Untuk mencegah error *feature mismatch* saat inferensi:
 
-1. **Gunakan `sklearn.pipeline.Pipeline` di dalam `curation_model.joblib`:**
-   - Seluruh transformasi teks, *encoding* kategori, dan *imputation* (`SimpleImputer`) harus dibungkus di dalam `.joblib` agar `curation_service.py` cukup mengirim *dictionary/DataFrame* fitur mentah yang seragam.
+1. **Pipeline di dalam `models/curation/firaza_vendor_classifier.joblib`:**
+   - Seluruh transformasi teks, *encoding* kategori, dan *imputation* (`SimpleImputer`) dibungkus di dalam `.joblib` agar `curation_service.py` cukup mengirim *dictionary/DataFrame* fitur mentah yang seragam.
+   - `app/models/model_loader.py` membaca path dari `settings.curation_model_path` (default: `models/curation/firaza_vendor_classifier.joblib`).
 2. **Standarisasi Input Fitur (`CurationFeatureInput`):**
    - Data Scientist wajib mendokumentasikan daftar kolom persis di metadata `model_registry` saat mengekspor `.joblib`.
    - Untuk kandidat dari **Google Maps fallback** yang tidak memiliki atribut internal dataset:
@@ -49,9 +50,9 @@ Dataset internal awal (120 vendor) dan hasil Google Places API memiliki kelengka
 
 ---
 
-## 2. Model 2 — Vendor Ranking
+## 2. Model 2 — Vendor Ranking CBF (`models/ranking-cbf/vendor_cbf_artifact.joblib`)
 
-Model 2 hanya memproses vendor berstatus **`VALID`** dan menghasilkan urutan maksimal **3 vendor terbaik (`top_k <= 3`)**.
+Model 2 (`models/ranking-cbf/vendor_cbf_artifact.joblib`) menggunakan pendekatan **Content-Based Filtering (CBF)** yang dipadukan dengan skoring fitur & bobot preferensi pengguna. Model ini hanya memproses vendor berstatus **`VALID`** dan menghasilkan urutan maksimal **3 vendor terbaik (`top_k <= 3`)**.
 
 ### 2.1 Bobot Preferensi Pengguna
 
@@ -85,7 +86,7 @@ $$S_{\text{rating}} = \frac{R_{\text{Bayes}}}{5.0}$$
 
 - $R$: rating vendor (`0.0`–`5.0`). Jika `rating` adalah `None`, gunakan $R = C$.
 - $v$: `review_count` vendor. Jika `None`, gunakan $v = 0$ (sehingga $R_{\text{Bayes}} = C$).
-- $C$: rata-rata rating populasi vendor di dataset (mis. disimpan di artefak `ranking_model.joblib` / `model_registry`, fallback `4.0` jika belum ada statistik).
+- $C$: rata-rata rating populasi vendor di dataset (mis. disimpan di artefak `vendor_cbf_artifact.joblib` / `model_registry`, fallback `4.0` jika belum ada statistik).
 - $m$: parameter smoothing minimum ulasan (mis. `10` atau sesuai kalibrasi dataset).
 
 #### C. Skor Jumlah Ulasan ($S_{\text{reviews}}$)
@@ -104,10 +105,10 @@ Jika terjadi nilai `Score` identik, *tie-breaker* deterministik berurutan adalah
 2. `review_count` lebih besar,
 3. `vendor_id` leksikografis menaik (menjamin hasil selalu deterministik).
 
-### 2.3 Peran `ranking_model.joblib`
-Karena dataset awal belum memiliki label interaksi/pembelian pengguna, V1 menggunakan **baseline weighted scoring** yang transparan dan deterministik:
-- `ranking_model.joblib` menyimpan parameter kalibrasi populasi (`C`, `m`, `v_max_ref`, atau preprocessor skoring).
-- `ranking_service.py` menerapkan bobot dinamis pengguna (`w_dist`, `w_rating`, `w_reviews`) di Python tanpa mengklaim model mempelajari preferensi laten tanpa data latih.
+### 2.3 Peran `models/ranking-cbf/vendor_cbf_artifact.joblib`
+Artefak `models/ranking-cbf/vendor_cbf_artifact.joblib` (dimuat via `settings.ranking_model_path` di `app/models/model_loader.py`) menyediakan komponen Content-Based Filtering (CBF) dan/atau parameter kalibrasi populasi (`C`, `m`, `v_max_ref`, vectorizer/similarity):
+- `ranking_service.py` menggabungkan skor kecocokan konten CBF dengan bobot dinamis pengguna (`w_dist`, `w_rating`, `w_reviews`) secara deterministik di Python.
+- Sebelum integrasi penuh di Fase 3, inspeksi skema isi `firaza_vendor_classifier.joblib` dan `vendor_cbf_artifact.joblib` menggunakan `joblib.load()` untuk memastikan kontrak input fitur yang tepat.
 
 ---
 

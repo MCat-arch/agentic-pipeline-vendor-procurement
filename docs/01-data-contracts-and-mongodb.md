@@ -82,6 +82,7 @@ class ProductQuery(BaseModel):
 class ShippingPreference(BaseModel):
     enabled: bool = True
     weight_per_unit_gram: Optional[float] = Field(default=None, gt=0)
+    total_weight_gram: Optional[float] = Field(default=None, gt=0)
     item_value_idr: Optional[float] = Field(default=None, ge=0)
 
 class UserRequestSchema(BaseModel):
@@ -96,13 +97,15 @@ class UserRequestSchema(BaseModel):
 
 > **Catatan kontrak:**
 > - `item_value_idr` bersifat **opsional**. Jika tidak diisi user, backend menghitung $P_{\text{unit}} \times Q$ dari harga produk terverifikasi hasil *Product Enrichment*. Jika harga tidak ditemukan dan provider shipment mewajibkannya, status shipment menjadi `skipped` (`ITEM_VALUE_NOT_AVAILABLE`).
-> - `weight_per_unit_gram` menggunakan satuan gram agar eksplisit sebelum dikonversi ke provider pengiriman.
+> - User dapat mengisi `weight_per_unit_gram` **atau** `total_weight_gram` (satuan gram). Jika `total_weight_gram` diisi langsung oleh user, nilai tersebut diprioritaskan; jika tidak, dihitung `weight_per_unit_gram * product.quantity`.
 
-### 2.2 `VendorSchema` (`app/schemas/vendor.py`)
+### 2.2 `VendorSchema` (`app/schemas/vendor.py`) — Selaras 13 Kolom Dataset
+
+Skema vendor menyimpan **13 kolom standar dataset** (`handuk_sarung_kardus_combine_clean.xlsx`) ditambah metadata lokasi GeoJSON & vector search agar kandidat dari MongoDB maupun Google Maps fallback dapat langsung diproses seragam oleh Model 1 & Model 2 (`vendor_cbf_artifact.joblib`):
 
 ```python
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 class GeoPoint(BaseModel):
@@ -121,17 +124,26 @@ class VendorLocation(BaseModel):
     district_mapping_source: Optional[str] = None
 
 class VendorSchema(BaseModel):
-    vendor_id: str
+    # 13 Kolom Standar Dataset (internal & normalized Google Maps fallback)
+    id: str
+    keyword: str
+    nama_toko: str
+    tipe_toko: Optional[str] = None
+    keakuratan: Optional[float] = None
+    jarak: Optional[float] = Field(default=None, ge=0.0)  # km dari user_location
+    review: Optional[float] = Field(default=None, ge=0.0, le=5.0)
+    review_count: Optional[int] = Field(default=None, ge=0)
+    review_user: list[dict[str, Any]] | str | None = None
+    jam_buka: Optional[str] = None
+    website: Optional[str] = None
+    telephone: Optional[str] = None
+    link_gmaps: Optional[str] = None
+
+    # Metadata Sistem, Geospasial & Vector Retrieval
     place_id: Optional[str] = None
-    name: str
-    categories: list[str] = Field(default_factory=list)
     source: Literal["internal_db", "google_places"]
     location: VendorLocation
-    rating: Optional[float] = Field(default=None, ge=0.0, le=5.0)
-    review_count: Optional[int] = Field(default=None, ge=0)
-    phone: Optional[str] = None
-    website: Optional[str] = None
-    distance_km: Optional[float] = Field(default=None, ge=0.0)
+    vector_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     updated_at: Optional[datetime] = None
 ```
 
@@ -177,30 +189,40 @@ class BusinessEnrichmentSchema(BaseModel):
 
 ### 2.4 `ShippingRequestSchema` & `ShippingResponseSchema` (`app/schemas/shipping.py`)
 
+Selaras dengan kontrak provider **`api.co.id` Courier v2 Rates** (`GET https://use.api.co.id/courier/v2/rates`):
+
 ```python
 from datetime import datetime
 from typing import Optional
 from pydantic import BaseModel, Field
 
 class ShippingRateOption(BaseModel):
-    courier: str
-    service: str
-    cost_idr: float = Field(..., ge=0.0)
-    etd_days: Optional[str] = None
+    courier_code: str
+    courier_name: str
+    service_code: str
+    service_name: str
+    etd: Optional[str] = None
+    is_cheapest: bool = False
+    is_fastest: bool = False
+    price: float = Field(..., ge=0.0)
+    handling_fee: float = Field(default=0.0, ge=0.0)
+    total_price: float = Field(..., ge=0.0)
 
 class ShippingRequestSchema(BaseModel):
     vendor_id: str
-    origin_district_code: str
-    destination_district_code: str
-    total_weight_gram: float = Field(..., gt=0.0)
-    item_value_idr: Optional[float] = Field(default=None, ge=0.0)
+    origin_district_code: str  # Format 6 digit kode kecamatan, mis. "317404"
+    destination_district_code: str  # Format 6 digit kode kecamatan, mis. "327301"
+    weight_kg: float = Field(..., gt=0.0)  # Dikonversi dari total_weight_gram
+    item_value: float = Field(..., ge=0.0)
+    insurance: bool = False
     idempotency_key: str
 
 class ShippingResponseSchema(BaseModel):
     status: ShippingStatus
+    quote_id: Optional[str] = None
     reason: Optional[str] = None
     rates: list[ShippingRateOption] = Field(default_factory=list)
-    provider: Optional[str] = None
+    provider: Optional[str] = "api_co_id"
     quoted_at: Optional[datetime] = None
 ```
 
@@ -243,7 +265,7 @@ Gunakan **async MongoDB driver** (`AsyncMongoClient` pada `pymongo >= 4.9` atau 
 
 | Koleksi | Isi Utama | Indeks Wajib |
 | :--- | :--- | :--- |
-| `vendors` | Identitas, kategori, kontak, koordinat GeoJSON, rating | `vendor_id` (unique), `place_id` (sparse unique), `location.geo` (`2dsphere`), `categories` |
+| `vendors` | 13 kolom standar dataset, `place_id`, `location.geo`, `embedding_text`, `embedding` (vector) | `id` (unique), `place_id` (sparse unique), `location.geo` (`2dsphere`), `keyword`, Atlas Vector Search Index (`vendor_vector_index` pada `embedding`, `cosine`) |
 | `vendor_products` | Katalog produk internal, spesifikasi, harga, satuan | `(vendor_id, category)`, `updated_at` |
 | `vendor_curation` | Hasil evaluasi Model 1 per `(vendor_id, category)` | `(vendor_id, category)` (unique), `status` |
 | `vendor_enrichment` | Cache hasil Google Places & website/product enrichment | `vendor_id`, `expires_at` (TTL optional) |

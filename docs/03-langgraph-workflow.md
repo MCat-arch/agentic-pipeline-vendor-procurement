@@ -53,16 +53,16 @@ class ProcurementState(TypedDict, total=False):
 | No. | Node | File Target | Tanggung Jawab | Sifat |
 | :---: | :--- | :--- | :--- | :--- |
 | 1 | `validate_request` | `nodes/validation.py` | Validasi `UserRequestSchema` & inisialisasi trace | Deterministik (Pydantic) |
-| 2 | `retrieve_internal_vendors` | `nodes/retrieval.py` | Query MongoDB (`2dsphere` + kategori + keyword) | Deterministik (Async Mongo) |
+| 2 | `retrieve_internal_vendors` | `nodes/retrieval.py` | **MongoDB Atlas `$vectorSearch`** pada `vendors.embedding` + filter jarak `user_location` | Vector + Async Mongo |
 | 3 | `normalize_candidates` | `nodes/retrieval.py` | Menyamakan ke `VendorSchema` & deduplikasi (`vendor_id`/`place_id`) | Deterministik (Python) |
 | 4 | `curate_vendors` | `nodes/curation.py` | Menjalankan Model 1 pada kandidat yang belum dievaluasi | Deterministik (Joblib ML) |
 | 5 | `discover_external_vendors` | `nodes/discovery.py` | Google Maps/Places fallback jika vendor `VALID` masih kurang | Eksternal API |
 | 6 | `rank_vendors` | `nodes/ranking.py` | Menjalankan Model 2 + preferensi bobot user pada `valid_vendors` | Deterministik (Python/Joblib) |
 | 7 | `freeze_recommendations` | `nodes/ranking.py` | Memilih maksimal `top_k` ($\le 3$) dan mengunci `rank` + `score` | Deterministik (Python) |
-| 8 | `enrich_stage_a` | `nodes/enrichment.py` | Menjalankan **Business** (+ district resolve) & **Product** enrichment paralel per vendor | Async Concurrency + LangChain/Gemini |
+| 8 | `enrich_stage_a` | `nodes/enrichment.py` | Menjalankan **Business** (+ district resolve) & **Product** enrichment paralel per vendor | Async Concurrency + LangChain/LLM |
 | 9 | `enrich_stage_b_shipping` | `nodes/enrichment.py` | Menjalankan **Shipping** enrichment paralel jika input lengkap (`district`, `weight`, `item_value`) | Deterministik (`shipping_service`) |
 | 10 | `validate_enrichment` | `nodes/enrichment.py` | Validasi Pydantic enrichment, provenance, dan `validate_ranking_invariant` | Deterministik (Pydantic/Python) |
-| 11 | `synthesize_response` | `nodes/synthesis.py` | Memanggil Gemini untuk menyusun `RecommendationExplanation` | LangChain + Gemini |
+| 11 | `synthesize_response` | `nodes/synthesis.py` | Memanggil LLM (OpenRouter) untuk menyusun `RecommendationExplanation` | LangChain + OpenRouter |
 | 12 | `build_response` | `nodes/response.py` | Menyusun `RecommendationResponseSchema`, tentukan status (`success` / `partial_success` / `no_recommendation`), simpan ke `recommendation_logs` | Deterministik (Pydantic + Mongo) |
 
 ---
@@ -71,8 +71,8 @@ class ProcurementState(TypedDict, total=False):
 
 ```mermaid
 flowchart TD
-    A["validate_request"] --> B["retrieve_internal_vendors"]
-    B --> C["normalize_candidates"]
+    A["validate_request"] --> B["retrieve_internal_vendors (Atlas Vector Search)"]
+    B --> C["normalize_candidates (13-col Schema)"]
     C --> D["curate_vendors (Model 1)"]
     D --> E{"Check Valid Vendors"}
 
@@ -80,13 +80,13 @@ flowchart TD
     F --> C
 
     E -- "VALID == 0 & fallback sudah jalan" --> Z1["build_response (no_recommendation)"]
-    E -- "VALID >= 1 (cukup / fallback sudah jalan)" --> G["rank_vendors (Model 2)"]
+    E -- "VALID >= 1 (cukup / fallback sudah jalan)" --> G["rank_vendors (Model 2 CBF)"]
 
     G --> H["freeze_recommendations (Top <= 3)"]
     H --> I["enrich_stage_a (Parallel: Business + Product)"]
     I --> J["enrich_stage_b_shipping (Parallel: Shipping if complete)"]
     J --> K["validate_enrichment + Invariant Check"]
-    K --> L["synthesize_response (Gemini)"]
+    K --> L["synthesize_response (LLM OpenRouter)"]
     L --> Z2["build_response (success / partial_success)"]
 ```
 
