@@ -1,7 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app
 from app.models.model_loader import (
     CURATION_MODEL_VERSION,
     ModelLoader,
@@ -73,10 +72,10 @@ def test_loader_rejects_corrupt_artifacts(tmp_path):
     assert "error" in loader.info()["ranking"]
 
 
-def test_models_and_health_endpoints_expose_loader_status():
-    with TestClient(app) as client:
-        models_response = client.get("/api/v1/models")
-        health_response = client.get("/api/v1/health")
+def test_models_and_health_endpoints_expose_loader_status(api_app, auth_headers):
+    with TestClient(api_app) as client:
+        models_response = client.get("/api/v1/models", headers=auth_headers)
+        health_response = client.get("/api/v1/health", headers=auth_headers)
 
     assert models_response.status_code == 200
     models = models_response.json()

@@ -1,4 +1,6 @@
 from functools import lru_cache
+
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -9,6 +11,9 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0"
     app_env: str = "development"
     log_level: str = "INFO"
+    orchestrator_service_token: SecretStr = SecretStr("")
+    enable_legacy_routes: bool = False
+    expose_api_docs: bool = False
 
     # LLM & Embedding (OpenRouter / OpenAI-compatible + Hugging Face Inference)
     llm_base_url: str = "https://openrouter.ai/api/v1"

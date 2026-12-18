@@ -46,7 +46,6 @@ class GraphDependencies:
     settings: Settings
     vendor_repository: Any
     curation_repository: Any
-    log_repository: Any
     curation_service: CurationService
     ranking_service: RankingService
     embedding_service: Optional[Any] = None
@@ -76,7 +75,6 @@ def get_default_dependencies() -> GraphDependencies:
     from app.database.repositories import (
         CurationRepository,
         EnrichmentRepository,
-        RecommendationLogRepository,
         ShippingRepository,
         VendorRepository,
     )
@@ -178,7 +176,6 @@ def get_default_dependencies() -> GraphDependencies:
         settings=settings,
         vendor_repository=vendor_repository,
         curation_repository=CurationRepository(db),
-        log_repository=RecommendationLogRepository(db),
         curation_service=CurationService(model_loader),
         ranking_service=RankingService(model_loader),
         embedding_service=FastEmbedQueryEmbedder(settings.embedding_model),

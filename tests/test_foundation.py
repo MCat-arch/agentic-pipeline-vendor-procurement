@@ -2,17 +2,22 @@ import socket
 from fastapi.testclient import TestClient
 import pytest
 
-from app.main import app
 from app.utils.security import UnsafeURLError, validate_safe_url
 
 
-def test_health_endpoint():
-    client = TestClient(app)
-    response = client.get("/api/v1/health")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["status"] == "ok"
-    assert "X-Request-ID" in response.headers
+def test_health_endpoints(api_app, auth_headers):
+    with TestClient(api_app) as client:
+        public = client.get("/health")
+        protected_without_token = client.get("/api/v1/health")
+        protected = client.get("/api/v1/health", headers=auth_headers)
+
+    assert public.status_code == 200
+    assert public.json() == {"status": "ok"}
+    assert "X-Request-ID" in public.headers
+    assert protected_without_token.status_code == 401
+    assert protected.status_code == 200
+    assert protected.json()["status"] == "ok"
+    assert "X-Request-ID" in protected.headers
 
 
 @pytest.mark.parametrize(

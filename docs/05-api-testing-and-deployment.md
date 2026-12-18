@@ -6,18 +6,27 @@ Dokumen ini mencakup kontrak HTTP API, strategi testing wajib, konfigurasi deplo
 
 ## 1. Kontrak Endpoint FastAPI (`app/api/`)
 
+Semua endpoint `/api/v1/*` wajib Bearer token `ORCHESTRATOR_SERVICE_TOKEN` dengan perbandingan constant-time. Kegagalan autentikasi seragam: HTTP `401`, body `{"detail":"Not authenticated"}`, header `WWW-Authenticate: Bearer`. Bila secret server kosong, seluruh endpoint terproteksi gagal tertutup.
+
 | Method | Endpoint | Fungsi | Akses |
 | :---: | :--- | :--- | :--- |
-| `POST` | `/api/v1/recommend` | Menjalankan pipeline rekomendasi (validasi `UserRequestSchema`) | Publik (Frontend) |
-| `GET` | `/api/v1/recommend/{request_id}` | Mengambil hasil rekomendasi / status proses tersimpan | Publik (Frontend) |
-| `GET` | `/api/v1/vendors/{vendor_id}` | Mengambil profil & data kurasi/enrichment vendor tersimpan | Publik (Frontend) |
-| `GET` | `/api/v1/health` | Status kesehatan API, koneksi MongoDB, & status model loaded | Publik / Infra |
-| `GET` | `/api/v1/models` | Informasi versi aktif Model 1 & Model 2 dari `model_registry` | Publik / Admin |
-| `POST` | `/api/v1/shipping/quote` | Menghitung quote pengiriman untuk 1 vendor (testing/internal) | Internal / Dev |
+| `GET` | `/health` | Liveness minimal, persis `{"status":"ok"}` tanpa ping DB atau detail model | Publik |
+| `POST` | `/api/v1/recommendations` | Menjalankan pipeline rekomendasi (validasi `UserRequestSchema`) | Bearer token |
+| `GET` | `/api/v1/recommendations/{request_id}` | Mengambil hasil rekomendasi / status proses tersimpan | Bearer token |
+| `GET` | `/api/v1/vendors/{vendor_id}` | Mengambil profil & data kurasi/enrichment vendor tersimpan | Bearer token |
+| `POST` | `/api/v1/shipping/quotes` | Menghitung quote pengiriman untuk 1 vendor (testing/internal) | Bearer token |
+| `GET` | `/api/v1/health` | Status kesehatan API, koneksi MongoDB, & status model loaded | Bearer token |
+| `GET` | `/api/v1/models` | Informasi versi aktif Model 1 & Model 2 dari `model_registry` | Bearer token |
+
+Alias transisi `/api/v1/recommend`, `/api/v1/recommend/{request_id}`, dan `/api/v1/shipping/quote` nonaktif secara default. Alias hanya didaftarkan jika `ENABLE_LEGACY_ROUTES=true`, tetap ber-Bearer token, dan tidak ditampilkan di OpenAPI. `/docs`, `/redoc`, serta `/openapi.json` nonaktif default dan hanya aktif dengan `EXPOSE_API_DOCS=true` untuk lokal/test.
+
+`X-Request-ID` adalah ID korelasi transport dan bukan `request_id` domain. Nilai aman `[A-Za-z0-9._-]{8,64}` diteruskan kembali di response; nilai tidak valid diganti UUID. `request_id` rekomendasi selalu UUID yang dibuat server.
 
 ### 1.1 Strategi Sinkron vs Asynchronous (`202 Accepted`)
-- **Versi awal (Sync-first):** `POST /api/v1/recommend` mengembalikan hasil langsung jika total latency terjaga di bawah batas aman proxy Hugging Face Spaces (`<= 30` detik dengan budget enrichment ~20–22 detik).
-- **Siap migrasi Async (`202 Accepted`):** Sejak hari pertama, setiap request langsung dibuatkan `request_id` dan dicatat di koleksi `recommendation_logs` dengan status `processing` / `completed` / `failed`. Jika di pengujian latensi enrichment sering melampaui 30 detik, endpoint dapat diubah mengembalikan `202 Accepted` + `request_id` dan frontend melakukan polling ke `GET /api/v1/recommend/{request_id}` tanpa mengubah kontrak respons akhir.
+- **Versi awal (Sync-first):** `POST /api/v1/recommendations` mengembalikan hasil langsung jika total latency terjaga di bawah batas aman proxy Hugging Face Spaces (`<= 30` detik dengan budget enrichment ~20–22 detik).
+- **Siap migrasi Async (`202 Accepted`):** Setiap request membuat UUID domain dan mencatatnya di `recommendation_logs` dengan status `processing` / `completed` / `failed`. Jika pengujian latensi enrichment sering melampaui 30 detik, endpoint dapat diubah mengembalikan `202 Accepted` + `request_id` dan frontend melakukan polling ke `GET /api/v1/recommendations/{request_id}` tanpa mengubah kontrak respons akhir.
+- **Satu penulis log:** hanya `RecommendationService` yang membuat log `processing` lalu melakukan satu update terminal. Node graph (`build_response`) tidak menulis `recommendation_logs`; endpoint `GET` hanya membaca.
+- **Kegagalan:** error runner disanitasi menjadi `processing_error` generik tanpa membocorkan pesan exception internal. Kegagalan create/update log dicatat tanpa retry tulis ganda dan tidak mengubah hasil utama.
 
 ### 1.2 Aturan Penentuan `ApiResponseStatus`
 - `success`: Minimal 1 rekomendasi tersedia dan seluruh task enrichment pada vendor terpilih selesai tanpa kegagalan/skip kritis.
@@ -39,6 +48,8 @@ Agent implementasi wajib menulis unit dan integration test yang mencakup seluruh
 | `test_curation.py` | Output Model 1 (`VALID`, `UNCERTAIN`, `INVALID`); kandidat Google Maps dengan fitur parsial | `INVALID` dan `UNCERTAIN` tidak masuk ranking; input eksternal tidak crash |
 | `test_ranking.py` | Perubahan bobot user; vendor dengan `rating=None`; **Ranking Invariance Test** | Urutan berubah sesuai bobot; `(vendor_id, rank, ranking_score)` sebelum & sesudah enrichment identik |
 | `test_enrichment.py` | Website timeout; URL SSRF (`http://127.0.0.1`, `169.254.169.254`); harga tidak ditemukan; konten web berisi prompt injection | Task lain tetap selesai; SSRF diblokir; harga `None` & `not_found`; rank tidak berubah |
+| `test_api_recommendation.py` | Roundtrip POST/GET kanonik, payload invalid, error runner, single-writer log, kegagalan create/update, GET read-only | Hanya `RecommendationService` yang menulis; tepat satu create dan satu update terminal; error internal tidak bocor |
+| `test_phase2_security.py` | Seluruh `/api/v1/*` tanpa token, variasi Bearer salah, secret kosong, `/health` publik, `X-Request-ID`, docs, alias legacy | `401` seragam, health publik minimal, ID tidak valid diganti UUID, docs/legacy tertutup default |
 | `test_shipping.py` | `weight` kosong; `item_value` kosong; provider belum aktif; API gagal; request duplikat | Mengembalikan `skipped` atau `failed` dengan alasan jelas; rekomendasi utama tetap returned; cache/idempotency mencegah hit ganda |
 | `test_graph.py` | End-to-end graph (mocked external APIs): normal, partial failure, dan zero valid vendors | Menghasilkan `success`, `partial_success`, dan `no_recommendation` sesuai jalur state |
 
@@ -46,18 +57,32 @@ Agent implementasi wajib menulis unit dan integration test yang mencakup seluruh
 
 ## 3. Konfigurasi Deployment Hugging Face Spaces
 
-### 3.1 `Dockerfile` & Runtime
-- Port default Hugging Face Spaces adalah **`7860`**:
-  ```dockerfile
-  FROM python:3.11-slim
-  WORKDIR /app
-  COPY requirements.txt .
-  RUN pip install --no-cache-dir -r requirements.txt
-  COPY . .
-  EXPOSE 7860
-  CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]
+### 3.1 Entry Point Gradio SDK (`app.py`) & Runtime
+- Space memakai Hugging Face **Gradio SDK**, bukan Docker (`sdk: gradio`, `app_file: app.py` pada metadata `README.md`).
+- Port default Hugging Face Spaces adalah **`7860`**. `app.py` me-mount Gradio di `/` di atas aplikasi FastAPI yang sama dan menjalankan Uvicorn:
+  ```python
+  import gradio as gr
+  import uvicorn
+
+  from app.main import app as api_app
+
+  with gr.Blocks() as demo:
+      gr.Markdown("## Vendor Procurement Orchestrator API")
+      gr.Markdown("Status: **Running**. Gunakan endpoint `/api/v1/*` dengan Bearer Token.")
+
+  app = gr.mount_gradio_app(api_app, demo, path="/")
+
+  if __name__ == "__main__":
+      uvicorn.run(app, host="0.0.0.0", port=7860)
   ```
+- `app.py` menambahkan route FastAPI sebelum mount Gradio di `/` sehingga `/api/v1/*` dan `/health` tidak tertutup halaman status. Hanya `/` yang menjadi halaman status publik; API tetap memakai Bearer token.
+- `app_state.settings` pada `create_app(settings)` menjadi sumber konfigurasi auth/health yang eksplisit dan dapat diuji tanpa bergantung pada `.env` lokal.
+- `requirements.txt` hanya dependensi runtime/Space (termasuk `gradio`); dependensi test (`pytest`, `pytest-asyncio`, `mongomock`) ada di `requirements-dev.txt`.
+- `Dockerfile` dan `.dockerignore` tidak dipakai pada mode Gradio SDK.
 - **Environment Variables (`.env.example`):**
+  - `ORCHESTRATOR_SERVICE_TOKEN` (wajib; isi melalui HF Space Secrets, jangan commit nilai nyata)
+  - `ENABLE_LEGACY_ROUTES` (default `false`; alias transisi tetap butuh token bila `true`)
+  - `EXPOSE_API_DOCS` (default `false`; hanya `true` untuk lokal/test)
   - `LLM_BASE_URL` (default `https://openrouter.ai/api/v1`; bisa diganti ke `https://router.huggingface.co/v1` atau provider OpenAI-compatible lain)
   - `OPENROUTER_API_KEY` (atau `LLM_API_KEY` / `EMBEDDING_API_KEY`)
   - `LLM_MODEL` (mis. `google/gemini-2.5-flash` atau model `:free` / open-weights di OpenRouter)
@@ -84,7 +109,7 @@ Jangan langsung membangun agent Gemini sebelum kontrak data, database, dan pipel
 5. **Fase 5 — Ranking Workflow:** Implementasi formula normalisasi jarak, Bayesian rating, log review count, bobot dinamis, `freeze_recommendations`, dan uji *ranking invariance*.
 6. **Fase 6 — Enrichment & Shipment:** Google Places Details, `website_tool` (`ddgs` + `httpx` + `trafilatura` + SSRF guard), `product_extractor` (Gemini structured output), `district_tool` (device coords + Nominatim), `shipping_service` + `quota_service`.
 7. **Fase 7 — LangGraph End-to-End & Synthesis:** Rangkai seluruh graph (`builder.py`), staged parallel enrichment, Gemini `synthesis_agent`, `build_response`, dan fallback error handling.
-8. **Fase 8 — Testing & HF Spaces Deployment:** Jalankan seluruh test suite, uji kegagalan parsial & timeout, deploy Docker ke Hugging Face Spaces, dan integrasi dengan frontend.
+8. **Fase 8 — Testing & HF Spaces Deployment:** Jalankan seluruh test suite, uji kegagalan parsial & timeout, deploy dengan Gradio SDK (`app.py`) ke Hugging Face Spaces, dan integrasi dengan frontend.
 
 ### Pembagian Peran Tim
 

@@ -1,12 +1,11 @@
-"""Node 12: susun ``RecommendationResponseSchema`` final & simpan log."""
+"""Node 12: susun ``RecommendationResponseSchema`` final tanpa menulis log."""
 
 from datetime import datetime, timezone
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 
-from app.graph.deps import get_dependencies
-from app.graph.nodes.common import error_entry, trace_entry
+from app.graph.nodes.common import trace_entry
 from app.graph.state import ProcurementState
 from app.schemas.enums import ApiResponseStatus
 from app.schemas.response import (
@@ -85,8 +84,11 @@ def _build_recommendations(
 async def build_response(
     state: ProcurementState, config: RunnableConfig
 ) -> dict[str, Any]:
-    """Bangun respons akhir; array rekomendasi selalu dari state Python."""
-    deps = get_dependencies(config)
+    """Bangun respons akhir; array rekomendasi selalu dari state Python.
+
+    Penyimpanan ke ``recommendation_logs`` bukan tanggung jawab node ini;
+    seluruh operasi tulis dimiliki RecommendationService.
+    """
     request_id = str(state.get("request_id") or "")
     errors = list(state.get("errors") or [])
     status = _determine_status(state)
@@ -120,32 +122,6 @@ async def build_response(
         created_at=datetime.now(timezone.utc),
     )
     response_dict = response.model_dump(mode="json")
-
-    log_status = (
-        "failed"
-        if status
-        in {ApiResponseStatus.PROCESSING_ERROR, ApiResponseStatus.VALIDATION_ERROR}
-        else "completed"
-    )
-    try:
-        await deps.log_repository.update_result(
-            request_id=request_id,
-            status=log_status,
-            response=response_dict,
-            errors=errors,
-            execution_trace=list(state.get("execution_trace") or []),
-        )
-    except Exception as exc:  # noqa: BLE001 - respons tetap dikembalikan
-        log_error = error_entry(
-            "build_response",
-            "log_persistence_failed",
-            f"Gagal menyimpan recommendation_logs: {type(exc).__name__}: {exc}",
-        )
-        errors.append(log_error)
-        response.metadata["log_persistence_error"] = log_error["message"]
-        response.metadata["error_count"] = len(errors)
-        response.metadata["errors"] = errors
-        response_dict = response.model_dump(mode="json")
 
     return {
         "final_response": response_dict,

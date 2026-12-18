@@ -1,20 +1,28 @@
+"""Liveness publik minimal dan diagnostik kesehatan terproteksi."""
+
 import asyncio
 from datetime import datetime, timezone
 
 import certifi
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pymongo import AsyncMongoClient
 
+from app.api.auth import require_service_token
 from app.config import Settings, get_settings
 from app.models.model_loader import model_loader
 
-router = APIRouter(prefix="/api/v1", tags=["health"])
+public_router = APIRouter(tags=["health"])
+router = APIRouter(
+    prefix="/api/v1",
+    tags=["health"],
+    dependencies=[Depends(require_service_token)],
+)
 
 DATABASE_PING_TIMEOUT_SEC = 1.5
 
 
 async def _database_health(settings: Settings) -> dict:
-    """Ping MongoDB dengan timeout singkat; kegagalan tidak menjatuhkan /health."""
+    """Ping MongoDB dengan timeout singkat; kegagalan tidak menjatuhkan health."""
     client = None
     try:
         client = AsyncMongoClient(
@@ -42,9 +50,21 @@ async def _database_health(settings: Settings) -> dict:
                 pass
 
 
+def _settings_from_request(request: Request) -> Settings:
+    settings = getattr(request.app.state, "settings", None)
+    return settings if isinstance(settings, Settings) else get_settings()
+
+
+@public_router.get("/health")
+async def liveness() -> dict:
+    """Liveness publik: tanpa ping DB, versi model, atau detail internal."""
+    return {"status": "ok"}
+
+
 @router.get("/health")
-async def health_check(settings: Settings = Depends(get_settings)) -> dict:
-    """Return service health, database connectivity, and model status."""
+async def health_check(request: Request) -> dict:
+    """Diagnostik DB/model untuk pemanggil ber-token."""
+    settings = _settings_from_request(request)
     models = model_loader.info()
     database = await _database_health(settings)
     return {

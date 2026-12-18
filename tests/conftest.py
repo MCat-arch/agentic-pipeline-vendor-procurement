@@ -3,6 +3,11 @@
 import mongomock
 import pytest
 
+from app.config import Settings
+from app.main import create_app
+
+TEST_SERVICE_TOKEN = "test-service-token-0123456789abcdef"
+
 
 class AsyncCursor:
     def __init__(self, cursor):
@@ -90,3 +95,25 @@ def mock_db():
 def raw_db():
     """Database mongomock sync asli, untuk memeriksa isi dokumen langsung."""
     return mongomock.MongoClient().fresh_db
+
+
+@pytest.fixture
+def api_settings():
+    """Konfigurasi test deterministik, tidak membaca .env lokal."""
+    return Settings(
+        _env_file=None,
+        app_env="test",
+        orchestrator_service_token=TEST_SERVICE_TOKEN,
+        enable_legacy_routes=False,
+        expose_api_docs=False,
+    )
+
+
+@pytest.fixture
+def api_app(api_settings):
+    return create_app(api_settings)
+
+
+@pytest.fixture
+def auth_headers():
+    return {"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}

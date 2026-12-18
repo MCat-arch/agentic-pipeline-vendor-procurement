@@ -153,8 +153,9 @@ procurement-recommender/
 │       └── vendor_cbf_artifact.joblib
 ├── docs/
 ├── tests/
-├── requirements.txt
-├── Dockerfile
+├── app.py                                # entrypoint Gradio SDK + FastAPI (HF Space)
+├── requirements.txt                      # dependensi runtime/Space
+├── requirements-dev.txt                  # dependensi test lokal
 ├── .env.example
 └── README.md
 ```

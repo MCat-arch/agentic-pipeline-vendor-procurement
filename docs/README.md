@@ -12,6 +12,7 @@ Dokumentasi ini adalah spesifikasi teknis resmi yang dipecah dari [plan.md](../p
 | [03-langgraph-workflow.md](./03-langgraph-workflow.md) | `ProcurementState`, daftar node, *conditional edges* (termasuk loop fallback pasca-kurasi), dan diagram alur | Fase 4, 5, & 7 (LangGraph orchestration) |
 | [04-enrichment-tools-and-prompts.md](./04-enrichment-tools-and-prompts.md) | *Staged parallel enrichment*, tools gratis (`ddgs`, `httpx`, `trafilatura`, Nominatim), *shipping adapter*, `quota_manager`, dan prompt Gemini | Fase 6 & 7 (Enrichment, Tools, Agents, Shipping) |
 | [05-api-testing-and-deployment.md](./05-api-testing-and-deployment.md) | Endpoint FastAPI, mode sync vs async (`202`), matriks testing wajib, HF Spaces deployment, dan roadmap 8 fase | Fase 1 & Fase 8 (API, Testing, Deployment) |
+| [06-deployment-and-integration-checklist.md](./06-deployment-and-integration-checklist.md) | Checklist operasional deploy Space, provisioning Atlas, Secrets, acceptance test live, dan integrasi main backend | Sebelum deploy Space dan saat serah terima ke tim main backend |
 
 ## Aturan Kerja untuk Coding Agent
 

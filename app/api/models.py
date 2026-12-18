@@ -1,8 +1,13 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from app.api.auth import require_service_token
 from app.models.model_loader import model_loader
 
-router = APIRouter(prefix="/api/v1", tags=["models"])
+router = APIRouter(
+    prefix="/api/v1",
+    tags=["models"],
+    dependencies=[Depends(require_service_token)],
+)
 
 
 @router.get("/models")

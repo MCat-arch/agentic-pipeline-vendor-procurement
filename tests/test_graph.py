@@ -133,14 +133,6 @@ class FakeCurationRepository:
         return kwargs
 
 
-class FakeLogRepository:
-    def __init__(self):
-        self.calls = []
-
-    async def update_result(self, **kwargs):
-        self.calls.append(kwargs)
-
-
 def make_deps(
     vendor_repo,
     *,
@@ -150,13 +142,11 @@ def make_deps(
     shipping=None,
     synthesis=None,
     curation_repo=None,
-    log_repo=None,
 ):
     return GraphDependencies(
         settings=get_settings(),
         vendor_repository=vendor_repo,
         curation_repository=curation_repo or FakeCurationRepository(),
-        log_repository=log_repo or FakeLogRepository(),
         curation_service=CurationService(model_loader),
         ranking_service=RankingService(model_loader),
         embedding_service=FakeEmbedder(),
@@ -273,7 +263,6 @@ async def test_graph_success_end_to_end():
             ),
         ]
     )
-    log_repo = FakeLogRepository()
     curation_repo = FakeCurationRepository()
     deps = make_deps(
         repo,
@@ -282,7 +271,6 @@ async def test_graph_success_end_to_end():
         shipping=shipping_success,
         synthesis=synthesis_success,
         curation_repo=curation_repo,
-        log_repo=log_repo,
     )
 
     state = await invoke_graph(make_request(top_k=2), deps)
@@ -324,8 +312,8 @@ async def test_graph_success_end_to_end():
     assert state["ranking_metadata"]["frozen"] is True
     assert state["ranking_metadata"]["model_version"] == "2.0.0-ready2use"
     assert len(curation_repo.rows) == 2
-    assert log_repo.calls[0]["status"] == "completed"
-    assert log_repo.calls[0]["response"]["status"] == "success"
+    assert "final_response" in state
+    assert "build_response" in node_names(state)
 
 
 @pytest.mark.asyncio
@@ -426,8 +414,7 @@ async def test_graph_zero_valid_after_fallback_returns_no_recommendation():
             }
         ]
 
-    log_repo = FakeLogRepository()
-    deps = make_deps(repo, discovery=discovery, log_repo=log_repo)
+    deps = make_deps(repo, discovery=discovery)
     request = make_request(top_k=2)
     request["product"] = {
         "category": "kardus bekas",
@@ -447,7 +434,6 @@ async def test_graph_zero_valid_after_fallback_returns_no_recommendation():
     assert "rank_vendors" not in node_names(state)
     assert "enrich_stage_a" not in node_names(state)
     assert node_names(state)[-1] == "build_response"
-    assert log_repo.calls[0]["status"] == "completed"
 
     by_id = {c["vendor_id"]: c for c in state["curated_vendors"]}
     assert by_id["BAD-INTERNAL"]["status"] == "INVALID"
@@ -577,13 +563,11 @@ async def test_graph_validation_error_routes_directly_to_build_response():
     assert response["recommendations"] == []
     assert node_names(state) == ["validate_request", "build_response"]
     assert state["errors"][0]["type"] == "validation_error"
-    assert deps.log_repository.calls[0]["status"] == "failed"
 
 
 @pytest.mark.asyncio
 async def test_graph_retrieval_failure_returns_processing_error():
     deps = make_deps(FailingVendorRepository())
-    log_repo = deps.log_repository
 
     state = await invoke_graph(make_request(), deps)
     response = state["final_response"]
@@ -597,7 +581,6 @@ async def test_graph_retrieval_failure_returns_processing_error():
     ]
     assert state["errors"][0]["type"] == "processing_error"
     assert "MongoDB Atlas" in state["errors"][0]["message"]
-    assert log_repo.calls[0]["status"] == "failed"
 
 
 @pytest.mark.asyncio

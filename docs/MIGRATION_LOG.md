@@ -172,3 +172,48 @@
 - `docker build -t procurement-recommender:test .` berhasil (exit 0) memakai `--build-arg PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple --build-arg PIP_TRUSTED_HOST=mirrors.aliyun.com`; percobaan pertama dengan PyPI default macet saat mengunduh wheel. Ukuran image 1,16 GB.
 - Container dijalankan dengan `--env-file .env -p 7860:7860`; `GET /api/v1/health` → 200, `database.connected=true` ke Atlas, model curation & ranking termuat; `GET /api/v1/vendors/VND-46668936` → 200. `.env` tidak ada di dalam image. `pandas 3.1.2`, `scikit-learn 1.6.1`, `fastembed 0.10.0`, `onnxruntime 1.32.0` terpasang. Container uji sudah dihentikan dan dihapus.
 - Docker Desktop engine dinyalakan dari kondisi mati untuk pengujian ini.
+
+## 2026-12-18 - Penyesuaian Hugging Face Gradio SDK dan Perbaikan Mapping District
+
+### Perubahan
+- `app/tools/district_tool.py`: `_load_mapping_file` membaca JSON dengan `encoding="utf-8-sig"` agar `data/district_code_mapping.json` yang ber-BOM UTF-8 dapat dimuat; lookup tetap `unmapped` untuk wilayah yang tidak ada di tabel (tidak menebak kode).
+- `README.md`: metadata Gradio SDK di awal file (`sdk: gradio`, `app_file: app.py`) menggantikan metadata/Docker; dokumentasi lokal, endpoint aktual, pemisahan requirements, dan deployment Space diperbarui.
+- `app.py`: entrypoint root baru yang me-mount halaman status Gradio di `/` di atas FastAPI dan menjalankan Uvicorn `0.0.0.0:7860` saat dieksekusi sebagai `__main__`.
+- `requirements.txt`: dependensi runtime/Space saja, ditambah `gradio>=5.0.0,<7.0.0` dan `certifi`; dependensi test dipindahkan ke `requirements-dev.txt` (`-r requirements.txt`, pytest, pytest-asyncio, mongomock).
+- `Dockerfile` dan `.dockerignore` dihapus karena Space memakai Gradio SDK.
+- `docs/00-architecture-and-boundaries.md` dan `docs/05-api-testing-and-deployment.md`: contoh deployment disesuaikan ke Gradio SDK, bukan Docker.
+- `tests/test_app_entrypoint.py`: test metadata README, file root, pemisahan requirements, dan mount Gradio yang tidak menutupi route FastAPI.
+
+### Verifikasi
+- Awal: `145 passed, 2 failed` pada `tests/test_enrichment_budget.py` karena BOM mapping.
+- Setelah perbaikan loader: `python -m pytest tests/test_enrichment_budget.py tests/test_app_entrypoint.py -q` -> 11 passed.
+- Suite penuh: `python -m pytest -q` -> **151 passed** (2 warning lingkungan).
+- Smoke test server nyata `python app.py` (Gradio 6.34.0 lokal): `/` -> 200 `text/html`; `/api/v1/models` -> 200 JSON; daftar `/api/v1/*` di OpenAPI tetap utuh (health, models, recommend, recommend/{request_id}, vendors/{vendor_id}, shipping/quote).
+
+### Belum Dikerjakan / Belum Diverifikasi
+- Token service `ORCHESTRATOR_SERVICE_TOKEN`, route kanonik `/api/v1/recommendations`, `/api/v1/shipping/quotes`, `/health` root, proteksi route legacy, dan konsolidasi satu penulis `recommendation_logs` masih masuk Tahap 2 rencana (belum diimplementasikan).
+- Space target `https://huggingface.co/spaces/khoerunnisautami/vendor-procurement` belum di-push, dibangun, atau diverifikasi live; rahasia dan database khusus Space belum dikonfigurasi.
+
+## 2026-12-18 - Tahap 2 Orchestrator: Auth, Route Kanonik, dan Single Writer
+
+### Perubahan Kode
+- `app/config.py`: tambah `orchestrator_service_token` bertipe `SecretStr`, `enable_legacy_routes=False`, dan `expose_api_docs=False`.
+- `app/api/auth.py`: dependency Bearer token constant-time, perbandingan terhadap setting dari `app.state.settings`, respons `401` seragam `{"detail":"Not authenticated"}` dengan `WWW-Authenticate: Bearer`; secret kosong gagal tertutup.
+- `app/main.py`: `create_app(settings)` eksplisit, middleware validasi `X-Request-ID` (`[A-Za-z0-9._-]{8,64}`, selain itu UUID), dokumentasi `/docs`, `/redoc`, `/openapi.json` tertutup default termasuk saat Gradio di-mount di `/`, serta registrasi route legacy hanya bila flag aktif.
+- `app/api/recommendation.py`, `app/api/shipping.py`, `app/api/vendors.py`, `app/api/models.py`, `app/api/health.py`: route kanonik dan router legacy terpisah, semuanya ber-Bearer token; `/health` publik minimal persis `{"status":"ok"}` dan `/api/v1/health` terproteksi.
+- `app/services/recommendation_service.py`: `RecommendationService` menjadi satu-satunya penulis `recommendation_logs` (satu create `processing`, satu update terminal, kegagalan log tidak memicu retry tulis ganda dan tidak mengubah respons utama), membaca log untuk GET, dan menyanitasi error runner menjadi `processing_error` generik.
+- `app/graph/runner.py`: `RecommendationRunResult` membawa `execution_trace`; `run_recommendation_with_trace` dipakai service dan `run_recommendation` tetap tersedia sebagai pembungkus respons.
+- `app/graph/nodes/response.py` dan `app/graph/deps.py`: dependency serta operasi tulis `recommendation_logs` dihapus dari graph; node hanya membangun response.
+- `.env.example`, `README.md`, `docs/05-api-testing-and-deployment.md`: dokumentasi auth, route kanonik, flag legacy/docs, single writer, dan batas scope orchestrator diperbarui.
+- Test disesuaikan ke `create_app(Settings)` dan ditambah `tests/test_phase2_security.py`; `tests/conftest.py` menyediakan fixture `api_settings`, `api_app`, dan `auth_headers`.
+
+### Verifikasi
+- Test terarah: `python -m pytest tests/test_phase2_security.py tests/test_api_recommendation.py tests/test_api_vendors_shipping.py tests/test_foundation.py tests/test_model_loader.py tests/test_app_entrypoint.py tests/test_graph.py -q` -> **49 passed**.
+- Suite penuh: `python -m pytest -q` -> **168 passed** (2 warning lingkungan `urllib3` SOCKS dan coroutine provider yang tidak di-await; bukan kegagalan test).
+- Smoke test proses nyata `python app.py` di port `7860` dengan token sementara melalui environment: `/` 200 `text/html`; `/health` 200 `{"status":"ok"}` dengan header `X-Request-ID`; `GET /api/v1/models` tanpa token 401 seragam dan dengan Bearer 200; `/api/v1/health` dengan token 200; `/docs`, `/docs/oauth2-redirect`, `/redoc`, `/openapi.json` 404; seluruh alias legacy 404; validasi payload route rekomendasi kanonik 422; POST kanonik tanpa token 401. Proses dihentikan setelah smoke test.
+- Smoke test menemukan `/openapi.json` milik mount Gradio sempat terbuka saat docs FastAPI dimatikan; middleware aplikasi kini memblokir path docs sebelum request mencapai mount Gradio dan test regresi ditambahkan.
+
+### Belum Dikerjakan / Eksternal
+- Tidak ada push, deploy live, atau perubahan pada Space target.
+- `.env` lokal dan Hugging Face Secrets belum diisi field Tahap 2; database Atlas khusus Space dan kredensial deployment belum diprovisikan.
+- Gateway, autentikasi pengguna akhir, CORS publik, dan riwayat pengguna tetap di luar scope repo orchestrator ini.

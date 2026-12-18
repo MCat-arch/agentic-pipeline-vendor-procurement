@@ -13,7 +13,6 @@ from app.api.vendors import (
 from app.database.repositories.curation_repository import CurationRepository
 from app.database.repositories.enrichment_repository import EnrichmentRepository
 from app.database.repositories.vendor_repository import VendorRepository
-from app.main import app
 
 NOW = datetime.now(timezone.utc)
 
@@ -53,7 +52,9 @@ def shipping_payload(vendor_id="VND-1"):
     }
 
 
-def test_get_vendor_profile_returns_vendor_with_supporting_data(mock_db):
+def test_get_vendor_profile_returns_vendor_with_supporting_data(
+    mock_db, api_app, auth_headers
+):
     async def seed():
         await VendorRepository(mock_db).upsert_vendor(vendor_doc())
         await CurationRepository(mock_db).upsert_evaluation(
@@ -77,15 +78,15 @@ def test_get_vendor_profile_returns_vendor_with_supporting_data(mock_db):
 
     asyncio.run(seed())
 
-    app.dependency_overrides[get_vendor_repository] = lambda: VendorRepository(mock_db)
-    app.dependency_overrides[get_curation_repository] = lambda: CurationRepository(mock_db)
-    app.dependency_overrides[get_enrichment_repository] = lambda: EnrichmentRepository(mock_db)
+    api_app.dependency_overrides[get_vendor_repository] = lambda: VendorRepository(mock_db)
+    api_app.dependency_overrides[get_curation_repository] = lambda: CurationRepository(mock_db)
+    api_app.dependency_overrides[get_enrichment_repository] = lambda: EnrichmentRepository(mock_db)
     try:
-        with TestClient(app) as client:
-            response = client.get("/api/v1/vendors/VND-1")
-            missing = client.get("/api/v1/vendors/TIDAK-ADA")
+        with TestClient(api_app) as client:
+            response = client.get("/api/v1/vendors/VND-1", headers=auth_headers)
+            missing = client.get("/api/v1/vendors/TIDAK-ADA", headers=auth_headers)
     finally:
-        app.dependency_overrides.clear()
+        api_app.dependency_overrides.clear()
 
     assert response.status_code == 200
     body = response.json()
@@ -96,7 +97,9 @@ def test_get_vendor_profile_returns_vendor_with_supporting_data(mock_db):
     assert missing.status_code == 404
 
 
-def test_shipping_quote_endpoint_forwards_inputs_and_skips_when_unconfigured(mock_db):
+def test_shipping_quote_endpoint_forwards_inputs_and_skips_when_unconfigured(
+    mock_db, api_app, auth_headers
+):
     async def seed():
         await VendorRepository(mock_db).upsert_vendor(vendor_doc())
 
@@ -115,16 +118,22 @@ def test_shipping_quote_endpoint_forwards_inputs_and_skips_when_unconfigured(moc
                 "rates": [],
             }
 
-    app.dependency_overrides[shipping_vendor_repo] = lambda: VendorRepository(mock_db)
-    app.dependency_overrides[get_shipping_service] = lambda: FakeShippingService()
+    api_app.dependency_overrides[shipping_vendor_repo] = lambda: VendorRepository(mock_db)
+    api_app.dependency_overrides[get_shipping_service] = lambda: FakeShippingService()
     try:
-        with TestClient(app) as client:
-            response = client.post("/api/v1/shipping/quote", json=shipping_payload())
+        with TestClient(api_app) as client:
+            response = client.post(
+                "/api/v1/shipping/quotes",
+                json=shipping_payload(),
+                headers=auth_headers,
+            )
             missing = client.post(
-                "/api/v1/shipping/quote", json=shipping_payload("TIDAK-ADA")
+                "/api/v1/shipping/quotes",
+                json=shipping_payload("TIDAK-ADA"),
+                headers=auth_headers,
             )
             invalid = client.post(
-                "/api/v1/shipping/quote",
+                "/api/v1/shipping/quotes",
                 json={
                     **shipping_payload(),
                     "request": {
@@ -132,9 +141,10 @@ def test_shipping_quote_endpoint_forwards_inputs_and_skips_when_unconfigured(moc
                         "user_location": {"latitude": 200, "longitude": 112.75},
                     },
                 },
+                headers=auth_headers,
             )
     finally:
-        app.dependency_overrides.clear()
+        api_app.dependency_overrides.clear()
 
     assert response.status_code == 200
     assert response.json()["status"] == "skipped"
@@ -146,9 +156,9 @@ def test_shipping_quote_endpoint_forwards_inputs_and_skips_when_unconfigured(moc
     assert invalid.status_code == 422
 
 
-def test_health_exposes_database_status_without_failing():
-    with TestClient(app) as client:
-        response = client.get("/api/v1/health")
+def test_health_exposes_database_status_without_failing(api_app, auth_headers):
+    with TestClient(api_app) as client:
+        response = client.get("/api/v1/health", headers=auth_headers)
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"

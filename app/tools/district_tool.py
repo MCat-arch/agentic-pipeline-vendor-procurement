@@ -133,7 +133,7 @@ def _load_mapping_file(path: Optional[str]) -> tuple[Any, Optional[str]]:
     if not file_path.is_file():
         return None, None
     try:
-        data = json.loads(file_path.read_text(encoding="utf-8"))
+        data = json.loads(file_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None, None
     source_name = file_path.name

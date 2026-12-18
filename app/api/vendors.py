@@ -5,6 +5,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 
+from app.api.auth import require_service_token
 from app.database.mongodb import get_database
 from app.database.repositories.curation_repository import CurationRepository
 from app.database.repositories.enrichment_repository import EnrichmentRepository
@@ -16,7 +17,11 @@ from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-router = APIRouter(prefix="/api/v1", tags=["vendors"])
+router = APIRouter(
+    prefix="/api/v1",
+    tags=["vendors"],
+    dependencies=[Depends(require_service_token)],
+)
 
 
 def get_vendor_repository() -> VendorRepository:

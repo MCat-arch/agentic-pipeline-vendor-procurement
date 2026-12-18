@@ -5,6 +5,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 
+from app.api.auth import require_service_token
 from app.config import Settings, get_settings
 from app.database.mongodb import get_database
 from app.database.repositories.shipping_repository import ShippingRepository
@@ -24,11 +25,20 @@ from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-router = APIRouter(prefix="/api/v1", tags=["shipping"])
+router = APIRouter(
+    prefix="/api/v1",
+    tags=["shipping"],
+    dependencies=[Depends(require_service_token)],
+)
+legacy_router = APIRouter(
+    prefix="/api/v1",
+    tags=["shipping-legacy"],
+    dependencies=[Depends(require_service_token)],
+)
 
 
 class ShippingQuoteRequestSchema(BaseModel):
-    """Payload endpoint internal ``POST /api/v1/shipping/quote``."""
+    """Payload endpoint internal quote pengiriman untuk satu vendor."""
 
     vendor_id: str = Field(..., min_length=1)
     request: UserRequestSchema
@@ -74,7 +84,12 @@ def get_shipping_service(
     )
 
 
-@router.post("/shipping/quote", response_model=ShippingResponseSchema)
+@router.post("/shipping/quotes", response_model=ShippingResponseSchema)
+@legacy_router.post(
+    "/shipping/quote",
+    response_model=ShippingResponseSchema,
+    include_in_schema=False,
+)
 async def get_shipping_quote(
     payload: ShippingQuoteRequestSchema,
     vendors: VendorRepository = Depends(get_vendor_repository),
