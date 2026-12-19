@@ -217,3 +217,18 @@
 - Tidak ada push, deploy live, atau perubahan pada Space target.
 - `.env` lokal dan Hugging Face Secrets belum diisi field Tahap 2; database Atlas khusus Space dan kredensial deployment belum diprovisikan.
 - Gateway, autentikasi pengguna akhir, CORS publik, dan riwayat pengguna tetap di luar scope repo orchestrator ini.
+
+## 2026-12-19 - Selaraskan Kurasi dengan `classify_vendors` & Ranking Hybrid CBF
+
+### Perubahan Kode
+- `app/services/curation_service.py`: guardrail deterministik data engineering (nama kosong, toko tutup permanen, radius maksimum default 36 km, `BLACKLIST_PATTERN`, keyword `handuk`/`sarung`/`kardus`), normalisasi teks `normalize_text_for_ml`, template `produk <kw> tipe <tipe> nama <nama>`, prediksi Model 1 per keyword dengan skor tertinggi 0.0/0.5/1.0, serta `keakuratan`/`alasan_evaluasi`/`matched_keyword`.
+- `app/schemas/curation.py`, `app/database/repositories/curation_repository.py`, `app/graph/nodes/curation.py`: field audit kurasi baru, perhitungan jarak efektif terhadap lokasi user, penerusan radius request (default 36 km), dan persistensi hasil evaluasi.
+- `app/services/ranking_service.py`: mode Hybrid CBF saat `query_text` tersedia (70% bobot pengguna + 30% relevansi teks TF-IDF, komponen jarak log/Bayes/log ulasan, penalti blacklist artefak) sehingga model CBF menentukan urutan; fallback deterministik ke bobot dasar bila artefak tidak termuat.
+- `docs/02-ml-models-spec.md`: kontrak guardrail kurasi dan formula Hybrid CBF diperbarui.
+- `tests/test_curation.py`, `tests/test_ranking.py`, `tests/test_graph.py`: test guardrail, multi-keyword, metadata audit, perubahan urutan oleh CBF, fallback, dan kandidat eksternal.
+
+### Verifikasi
+- `python -m pytest -q` -> **191 passed, 2 warnings** (warning lingkungan).
+- Live `POST /api/v1/recommendations` (DB uji `procurement_recommender_ngrok_test`, `127.0.0.1:7860`) -> HTTP 200 `partial_success`, 49,1 dtk, `request_id=a7438815-bb46-4c81-8e30-bea882fb2c98`; peringkat CBF: `Sarung jempol` (0.670642), `Grosir sarung` (0.609705), `Sarung murah surabaya` (0.591609).
+- `GET /api/v1/recommendations/{request_id}` -> HTTP 200, respons identik dengan POST.
+- Database produksi tidak disentuh.

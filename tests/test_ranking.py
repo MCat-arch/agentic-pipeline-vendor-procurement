@@ -289,7 +289,7 @@ def test_validate_ranking_invariant_passes_and_detects_mutation(service):
         validate_ranking_invariant(frozen, rescored)
 
 
-def test_content_similarity_is_metadata_only(service):
+def test_cbf_hybrid_scores_replace_base_and_expose_breakdown(service):
     candidates = [
         {"id": "VND-AE0E5F9E", "review": 4.5, "review_count": 30, "distance_km": 5.0},
         {"id": "VND-4503A2CB", "review": 4.8, "review_count": 60, "distance_km": 2.0},
@@ -304,19 +304,62 @@ def test_content_similarity_is_metadata_only(service):
         query_text="sarung katun murah",
     )
 
-    assert [r.vendor_id for r in without_query] == [r.vendor_id for r in with_query]
-    assert [r.ranking_score for r in without_query] == [r.ranking_score for r in with_query]
-    assert "content_similarity" not in without_query[0].breakdown
-    similarity = with_query[0].breakdown["content_similarity"]
-    assert similarity is None or 0.0 <= similarity <= 1.0
-    assert "content_similarity" in with_query[1].breakdown
+    assert all("content_similarity" not in r.breakdown for r in without_query)
+    assert all("content_similarity" in r.breakdown for r in with_query)
+    assert all(r.breakdown["scoring_mode"] == "hybrid_cbf" for r in with_query)
+    assert [r.ranking_score for r in without_query] != [
+        r.ranking_score for r in with_query
+    ]
+    for row in with_query:
+        assert 0.0 <= row.ranking_score <= 1.0
+        assert row.breakdown["content_similarity"] is not None
+        assert 0.0 < row.breakdown["content_relevance_score"] <= 1.0
+        assert row.breakdown["content_weight"] == 0.30
+        assert "weighted_base_score" in row.breakdown
 
     # Vendor yang tidak ada di artefak -> metadata None, bukan error.
     assert service.content_similarity("sarung murah", "VND-TIDAK-ADA") is None
 
 
+def test_hybrid_cbf_changes_ranking_order(service):
+    weights = RankingWeights(distance=1.0, rating=0.0, review_count=0.0)
+    candidates = [
+        # Base score sama (jarak sama); tanpa query menang review_count.
+        {"id": "VND-9CE339D5", "review": 5.0, "review_count": 2, "distance_km": 3.0},
+        {"id": "VND-91D65687", "review": 4.9, "review_count": 190, "distance_km": 3.0},
+    ]
+    without_query = service.rank(
+        candidates, weights=weights, max_distance_km=25.0
+    )
+    assert [r.vendor_id for r in without_query] == ["VND-91D65687", "VND-9CE339D5"]
+
+    with_query = service.rank(
+        candidates,
+        weights=weights,
+        max_distance_km=25.0,
+        query_text="sarung sarung",
+    )
+    assert [r.vendor_id for r in with_query] == ["VND-9CE339D5", "VND-91D65687"]
+    assert with_query[0].breakdown["content_relevance_score"] == 1.0
+    assert with_query[0].ranking_score > with_query[1].ranking_score
+
+
 def test_content_similarity_specific_vendor(service):
     score = service.content_similarity("sarung katun murah", "VND-AE0E5F9E")
+    assert score is not None
+    assert 0.0 < score <= 1.0
+
+
+def test_content_similarity_supports_external_candidate_profile(service):
+    score = service.content_similarity(
+        "sarung murah",
+        "gp-external",
+        {
+            "nama_toko": "Toko Sarung Murah",
+            "tipe_toko": "Toko Pakaian",
+            "keyword": "sarung",
+        },
+    )
     assert score is not None
     assert 0.0 < score <= 1.0
 

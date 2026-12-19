@@ -20,6 +20,9 @@ class CurationRepository(BaseRepository):
         category: str,
         status: CurationStatus | str,
         confidence: float | None = None,
+        keakuratan: float | None = None,
+        alasan_evaluasi: str | None = None,
+        matched_keyword: str | None = None,
         model_version: str | None = None,
         evaluated_at: datetime | None = None,
     ) -> dict[str, Any]:
@@ -32,6 +35,9 @@ class CurationRepository(BaseRepository):
             "category": category,
             "status": status_value,
             "confidence": confidence,
+            "keakuratan": keakuratan,
+            "alasan_evaluasi": alasan_evaluasi,
+            "matched_keyword": matched_keyword,
             "model_version": model_version,
             "evaluated_at": evaluated_at or utcnow(),
         }

@@ -1,15 +1,21 @@
-"""Service ranking Model 2 (Content-Based Filtering + bobot preferensi user).
+"""Service ranking Model 2 (Hybrid Content-Based Filtering + bobot user).
 
-Rumus mengikuti docs/02 §2.2 dan sepenuhnya deterministik di Python:
-- Jarak:        S_dist = max(0, 1 - d_km / d_max)
-- Rating Bayes: S_rating = ((v/(v+m)) * R + (m/(v+m)) * C) / 5
-- Jumlah ulasan: S_reviews = ln(1+v) / ln(1+v_max)
-- Skor akhir:   w_dist*S_dist + w_rating*S_rating + w_reviews*S_reviews
+Dua mode deterministik:
+
+- Tanpa ``query_text``: rumus fitur dasar docs/02 (jarak, rating Bayes,
+  jumlah ulasan) dengan bobot preferensi pengguna.
+- Dengan ``query_text``: Model 2 CBF artefak ``vendor_cbf_artifact.joblib``
+  dipakai untuk menentukan urutan. Skor hybrid menggabungkan relevansi teks
+  TF-IDF (cosine similarity terhadap ``text_profile`` vendor), komponen jarak
+  log, rating Bayes, dan log jumlah ulasan. Bobot pengguna diskalakan ke 70%
+  dan relevansi konten CBF mendapat 30%; penalti 0.5 dikenakan pada vendor
+  yang memuat kata blacklist artefak kecuali pengguna memintanya.
 
 Tie-break: jarak lebih kecil, review_count lebih besar, vendor_id menaik.
 """
 
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
@@ -20,6 +26,10 @@ from app.utils.distance import haversine_km
 RATING_FALLBACK_C = 4.0
 SMOOTHING_FALLBACK_M = 10.0
 MAX_TOP_K = 3
+CONTENT_RELEVANCE_WEIGHT = 0.30
+USER_WEIGHT_SCALE = 0.70
+USED_PENALTY_FALLBACK = 0.50
+DEFAULT_NEGATIVE_USED_TERMS = ("bekas", "loak", "daur ulang", "rokok", "rongsok")
 
 
 @dataclass
@@ -47,6 +57,11 @@ class RankedVendor:
 
 def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
     return max(low, min(high, value))
+
+
+def _clean_text(value: Any) -> str:
+    text = re.sub(r"[^a-z0-9\s]", " ", str(value or "").lower())
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _candidate_id(candidate: Mapping[str, Any]) -> str:
@@ -86,6 +101,7 @@ class RankingService:
 
     def __init__(self, loader: ModelLoader | None = None) -> None:
         self._loader = loader or model_loader
+        self._artifact_index: Optional[dict[str, int]] = None
 
     @property
     def model_version(self) -> Optional[str]:
@@ -178,9 +194,10 @@ class RankingService:
     ) -> list[RankedVendor]:
         """Skor semua kandidat lalu kembalikan maksimal ``top_k`` (<=3) terurut.
 
-        ``query_text`` (opsional) hanya menambahkan metadata
-        ``score_breakdown.content_similarity`` dari artefak CBF; ia tidak
-        mengubah urutan karena kontrak bobot tidak memiliki komponen konten.
+        Bila ``query_text`` tersedia dan artefak CBF termuat, skor hybrid CBF
+        menggantikan skor fitur dasar dan menentukan urutan ranking. Bila
+        artefak tidak tersedia, service tetap deterministik dengan fallback
+        skor fitur dasar.
         """
         if not 1 <= top_k <= MAX_TOP_K:
             raise ValueError(f"top_k harus 1..{MAX_TOP_K}")
@@ -196,16 +213,29 @@ class RankingService:
         ]
         review_count_max = max(counts) if counts else 0.0
 
-        scored = [
-            self.score_candidate(
+        paired = [
+            (
+                self.score_candidate(
+                    candidate,
+                    weights=weights,
+                    max_distance_km=max_distance_km,
+                    user_location=user_location,
+                    review_count_max=review_count_max,
+                ),
                 candidate,
-                weights=weights,
-                max_distance_km=max_distance_km,
-                user_location=user_location,
-                review_count_max=review_count_max,
             )
             for candidate in rows
         ]
+        scored = [row for row, _ in paired]
+
+        if query_text:
+            cbf_applied = self._apply_hybrid_cbf(
+                paired, weights=weights, query_text=query_text
+            )
+            if not cbf_applied:
+                for row in scored:
+                    row.breakdown["content_similarity"] = None
+                    row.breakdown["scoring_mode"] = "weighted_base_cbf_unavailable"
 
         def sort_key(row: RankedVendor) -> tuple[float, float, float, str]:
             # Skor tertinggi dulu; tie-break: jarak kecil, review banyak, id naik.
@@ -217,37 +247,194 @@ class RankingService:
         frozen = scored[:top_k]
         for position, row in enumerate(frozen, start=1):
             row.rank = position
-            if query_text:
-                row.breakdown["content_similarity"] = self.content_similarity(
-                    query_text, row.vendor_id
-                )
         return frozen
 
     # -------------------------------------------------------- content-based
-    def content_similarity(
-        self, query_text: str, vendor_id: str
-    ) -> Optional[float]:
-        """Cosine similarity teks query terhadap profil vendor di artefak CBF.
+    def _artifact_index_map(self, artifact: Mapping[str, Any]) -> dict[str, int]:
+        if self._artifact_index is None:
+            vendors_df = artifact["vendors_df"]
+            self._artifact_index = {
+                str(vendor_id): position
+                for position, vendor_id in enumerate(vendors_df["id"].tolist())
+            }
+        return self._artifact_index
 
-        Nilai ini adalah metadata pendukung; skor akhir tetap memakai rumus
-        bobot resmi (tidak ada bobot konten pada kontrak ``RankingWeights``).
-        """
+    @staticmethod
+    def _candidate_profile(candidate: Mapping[str, Any]) -> str:
+        nama = str(candidate.get("nama_toko") or "")
+        tipe = str(candidate.get("tipe_toko") or "")
+        keyword = str(candidate.get("keyword") or "")
+        # Artefak CBF mengulang nama, tipe, dan kategori dua kali pada profil.
+        return _clean_text(f"{nama} {nama} {tipe} {tipe} {keyword} {keyword}")
+
+    def _candidate_vector(
+        self,
+        artifact: Mapping[str, Any],
+        vendor_id: str,
+        candidate: Optional[Mapping[str, Any]] = None,
+    ) -> Any:
+        index = self._artifact_index_map(artifact).get(vendor_id)
+        if index is not None:
+            return artifact["tfidf_matrix"][index]
+        if not candidate:
+            return None
+        profile = self._candidate_profile(candidate)
+        if not profile:
+            return None
+        return artifact["vectorizer"].transform([profile])
+
+    def _raw_content_similarity(
+        self,
+        query_text: str,
+        vendor_id: str,
+        candidate: Optional[Mapping[str, Any]] = None,
+    ) -> Optional[float]:
         if not query_text or not vendor_id:
+            return None
+        query = _clean_text(query_text)
+        if not query:
             return None
         try:
             artifact = self._loader.ranking
-            vendors_df = artifact["vendors_df"]
-            matches = vendors_df.index[vendors_df["id"] == vendor_id].tolist()
-            if not matches:
+            row_vector = self._candidate_vector(artifact, vendor_id, candidate)
+            if row_vector is None:
                 return None
             from sklearn.metrics.pairwise import cosine_similarity
 
-            query_vector = artifact["vectorizer"].transform([query_text])
-            row_vector = artifact["tfidf_matrix"][matches[0]]
-            score = cosine_similarity(query_vector, row_vector)[0][0]
-            return round(float(score), 6)
+            query_vector = artifact["vectorizer"].transform([query])
+            score = float(cosine_similarity(query_vector, row_vector)[0][0])
+            return max(0.0, min(1.0, score))
         except Exception:  # artefak tidak siap -> metadata opsional
             return None
+
+    def content_similarity(
+        self,
+        query_text: str,
+        vendor_id: str,
+        candidate: Optional[Mapping[str, Any]] = None,
+    ) -> Optional[float]:
+        """Cosine similarity teks query terhadap profil vendor (artefak CBF)."""
+        score = self._raw_content_similarity(query_text, vendor_id, candidate)
+        return None if score is None else round(score, 6)
+
+    def _apply_hybrid_cbf(
+        self,
+        paired: list[tuple[RankedVendor, Mapping[str, Any]]],
+        *,
+        weights: RankingWeights,
+        query_text: str,
+    ) -> bool:
+        """Terapkan formula Hybrid CBF artefak ke seluruh kandidat."""
+        try:
+            artifact = self._loader.ranking
+            if artifact.get("tfidf_matrix") is None:
+                return False
+        except Exception:
+            return False
+
+        # 1. Relevansi teks TF-IDF, dinormalisasi terhadap kandidat terbaik.
+        raw_sims = [
+            self._raw_content_similarity(query_text, row.vendor_id, candidate)
+            for row, candidate in paired
+        ]
+        max_sim = max((value for value in raw_sims if value is not None), default=0.0)
+        text_scores = [
+            (value / max_sim) if value is not None and max_sim > 0 else 0.0
+            for value in raw_sims
+        ]
+
+        # 2. Jarak log-scaled (mirror HybridCBFModel training).
+        log_distances: list[Optional[float]] = [
+            None if row.distance_km is None else math.log1p(max(0.0, row.distance_km))
+            for row, _ in paired
+        ]
+        finite_logs = [value for value in log_distances if value is not None]
+        if finite_logs:
+            ld_min, ld_max = min(finite_logs), max(finite_logs)
+            ld_span = ld_max - ld_min
+            distance_scores = [
+                0.0
+                if value is None
+                else (1.0 if ld_span <= 1e-12 else _clamp(1.0 - (value - ld_min) / ld_span))
+                for value in log_distances
+            ]
+        else:
+            distance_scores = [0.0 for _ in paired]
+
+        # 3. Kualitas: rating Bayes + log jumlah ulasan.
+        bayes_values = [float(row.breakdown.get("bayesian_rating", 0.0)) for row, _ in paired]
+        if bayes_values:
+            b_min, b_max = min(bayes_values), max(bayes_values)
+            span = b_max - b_min
+            bayes_scores = [
+                0.0 if span <= 1e-12 else _clamp((value - b_min) / span)
+                for value in bayes_values
+            ]
+        else:
+            bayes_scores = []
+        log_reviews = [
+            math.log1p(max(0.0, float(row.breakdown.get("review_count", 0.0))))
+            for row, _ in paired
+        ]
+        max_log_review = max(log_reviews, default=0.0)
+        review_scores = [
+            (value / max_log_review) if max_log_review > 0 else 0.0
+            for value in log_reviews
+        ]
+
+        # 4. Penalti kata blacklist artefak (kecuali pengguna memintanya).
+        raw_terms = artifact.get("blacklist_keywords") or list(DEFAULT_NEGATIVE_USED_TERMS)
+        negative_terms = [str(term).strip().lower() for term in raw_terms if str(term).strip()]
+        query_lower = str(query_text).lower()
+        wants_used = any(term in query_lower for term in negative_terms)
+        used_penalty = float(artifact.get("used_penalty", USED_PENALTY_FALLBACK))
+
+        for index, (row, candidate) in enumerate(paired):
+            candidate_text = " ".join(
+                str(candidate.get(key) or "")
+                for key in ("nama_toko", "tipe_toko", "keyword")
+            ).lower()
+            is_used = any(term in candidate_text for term in negative_terms)
+            penalty = used_penalty if (is_used and not wants_used) else 0.0
+
+            s_text = _clamp(text_scores[index])
+            s_dist = _clamp(distance_scores[index])
+            s_bayes = _clamp(bayes_scores[index])
+            s_reviews = _clamp(review_scores[index])
+            user_score = (
+                weights.distance * s_dist
+                + weights.rating * s_bayes
+                + weights.review_count * s_reviews
+            )
+            old_score = row.ranking_score
+            hybrid_score = _clamp(
+                USER_WEIGHT_SCALE * user_score
+                + CONTENT_RELEVANCE_WEIGHT * s_text
+                - penalty
+            )
+
+            row.distance_score = s_dist
+            row.rating_score = s_bayes
+            row.review_score = s_reviews
+            row.ranking_score = round(hybrid_score, 6)
+            row.breakdown.update(
+                {
+                    "content_similarity": (
+                        None if raw_sims[index] is None else round(raw_sims[index], 6)
+                    ),
+                    "content_relevance_score": round(s_text, 6),
+                    "cbf_distance_score": round(s_dist, 6),
+                    "cbf_rating_score": round(s_bayes, 6),
+                    "cbf_review_score": round(s_reviews, 6),
+                    "cbf_user_score": round(user_score, 6),
+                    "content_penalty": round(penalty, 6),
+                    "content_weight": CONTENT_RELEVANCE_WEIGHT,
+                    "user_weight_scale": USER_WEIGHT_SCALE,
+                    "weighted_base_score": old_score,
+                    "scoring_mode": "hybrid_cbf",
+                }
+            )
+        return True
 
 
 def freeze_recommendations(

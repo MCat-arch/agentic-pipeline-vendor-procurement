@@ -414,7 +414,7 @@ async def test_graph_zero_valid_after_fallback_returns_no_recommendation():
 
     async def discovery(*, request, needed, valid_count):
         discovery_calls.append(needed)
-        # Kandidat Google Places tanpa atribut teks inti -> external-rule-v1.
+        # Kandidat Google Places tanpa nama kena guardrail nama kosong.
         return [
             {
                 "id": "EXT-1",
@@ -451,9 +451,10 @@ async def test_graph_zero_valid_after_fallback_returns_no_recommendation():
 
     by_id = {c["vendor_id"]: c for c in state["curated_vendors"]}
     assert by_id["BAD-INTERNAL"]["status"] == "INVALID"
-    assert by_id["EXT-1"]["status"] == "UNCERTAIN"
-    assert by_id["EXT-1"]["model_version"] == "external-rule-v1"
-    assert by_id["EXT-1"]["confidence"] == 0.5
+    assert by_id["EXT-1"]["status"] == "INVALID"
+    assert by_id["EXT-1"]["model_version"] == "1.0.0"
+    assert by_id["EXT-1"]["alasan_evaluasi"] == "Gagal: Nama toko kosong"
+    assert by_id["EXT-1"]["confidence"] == 1.0
     assert state["valid_vendors"] == []
 
 

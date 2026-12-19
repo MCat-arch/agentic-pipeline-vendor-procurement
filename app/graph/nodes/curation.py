@@ -9,7 +9,10 @@ from app.graph.deps import get_dependencies
 from app.graph.nodes.common import error_entry, trace_entry
 from app.graph.state import ProcurementState
 from app.schemas.enums import CurationStatus
-from app.services.curation_service import curation_feature_from_vendor
+from app.services.curation_service import (
+    DEFAULT_MAX_RADIUS_KM,
+    curation_feature_from_vendor,
+)
 
 
 def _curation_key(vendor_id: str, category: str) -> str:
@@ -28,6 +31,8 @@ async def curate_vendors(
     deps = get_dependencies(config)
     request = state.get("request") or {}
     category = str((request.get("product") or {}).get("category") or "")
+    user_location = request.get("user_location") or {}
+    max_radius_km = float(request.get("max_distance_km") or DEFAULT_MAX_RADIUS_KM)
     candidates = list(state.get("candidates") or [])
 
     records_by_key: dict[str, dict[str, Any]] = {}
@@ -54,7 +59,10 @@ async def curate_vendors(
             result = deps.curation_service.evaluate(
                 vendor_id=vendor_id,
                 category=category,
-                features=curation_feature_from_vendor(vendor, category),
+                features=curation_feature_from_vendor(
+                    vendor, category, user_location=user_location
+                ),
+                max_radius_km=max_radius_km,
             )
         except Exception as exc:  # noqa: BLE001 - kegagalan model = error kritis
             errors.append(
@@ -73,6 +81,7 @@ async def curate_vendors(
                     "evaluated_now": evaluated_now,
                     "cache_hits": cache_hits,
                     "valid_count": 0,
+                    "max_radius_km": max_radius_km,
                     "error": True,
                 },
                 "errors": errors,
@@ -93,6 +102,9 @@ async def curate_vendors(
                 category=category,
                 status=result.status,
                 confidence=result.confidence,
+                keakuratan=result.keakuratan,
+                alasan_evaluasi=result.alasan_evaluasi,
+                matched_keyword=result.matched_keyword,
                 model_version=result.model_version,
                 evaluated_at=result.evaluated_at,
             )
@@ -112,6 +124,9 @@ async def curate_vendors(
                     **candidate,
                     "curation_status": CurationStatus.VALID.value,
                     "curation_confidence": record.get("confidence"),
+                    "curation_keakuratan": record.get("keakuratan"),
+                    "curation_alasan_evaluasi": record.get("alasan_evaluasi"),
+                    "curation_matched_keyword": record.get("matched_keyword"),
                     "curation_model_version": record.get("model_version"),
                 }
             )
@@ -123,6 +138,7 @@ async def curate_vendors(
         "cache_hits": cache_hits,
         "status_counts": dict(status_counts),
         "valid_count": len(valid_vendors),
+        "max_radius_km": max_radius_km,
         "model_version": deps.curation_service.model_version,
         "persistence_errors": persistence_errors,
     }

@@ -32,6 +32,8 @@ Output inferensi per vendor harus direkam dalam format:
 
 > **Aturan konteks kategori:** Status kurasi selalu terikat pada `(vendor_id, category)`. Vendor yang `VALID` untuk kategori `sarung` belum tentu `VALID` untuk `kardus`.
 
+> **Guardrail & scoring (selaras `classify_vendors`):** sebelum Model 1 dipanggil, guardrail deterministik menolak (`INVALID`, `keakuratan=0.0`) kandidat dengan nama kosong, toko tutup permanen, jarak di luar radius maksimum (default `36 km`), nama/tipe mengandung `BLACKLIST_PATTERN`, atau keyword di luar `handuk`/`sarung`/`kardus`. Untuk keyword yang didukung, Model 1 memprediksi tiap keyword pada teks `produk <keyword> tipe <tipe_ml> nama <nama_ml>` (normalisasi data engineering), memetakan kelas `0/50/100` ke skor `0.0/0.5/1.0`, dan memilih skor tertinggi. Hasil menyimpan `keakuratan`, `alasan_evaluasi`, dan `matched_keyword` beserta `confidence` probabilitas kelas terpilih.
+
 ### 1.2 Kontrak Fitur & Penanganan Kandidat Eksternal (Google Maps)
 
 Dataset internal awal (120 vendor) dan hasil Google Places API memiliki kelengkapan kolom yang berbeda. Untuk mencegah error *feature mismatch* saat inferensi:
@@ -42,8 +44,8 @@ Dataset internal awal (120 vendor) dan hasil Google Places API memiliki kelengka
 2. **Standarisasi Input Fitur (`CurationFeatureInput`):**
    - Data Scientist wajib mendokumentasikan daftar kolom persis di metadata `model_registry` saat mengekspor `.joblib`.
    - Untuk kandidat dari **Google Maps fallback** yang tidak memiliki atribut internal dataset:
-     - Isi field yang tidak tersedia dari Google Places dengan `None` / nilai default terdefinisi (ditangani oleh *imputer* pipeline), **atau**
-     - Jika fitur inti Model 1 tidak dapat dipenuhi sama sekali oleh Google Places, terapkan *external fallback pre-curation rule* (berbasis kecocokan `types`/nama kategori Google Places + `business_status == "OPERATIONAL"`) lalu tandai `model_version: "external-rule-v1"` agar tetap dapat diaudit.
+     - Isi field yang tidak tersedia dari Google Places dengan `None`; normalisasi teks memakai `unknown` untuk tipe kosong.
+     - Kandidat tetap melewati guardrail deterministik (`classify_vendors`) lebih dulu: nama kosong, toko tutup permanen, radius, blacklist, dan keyword di luar `handuk`/`sarung`/`kardus` langsung `INVALID` tanpa memanggil model.
 3. **Model Loader saat Startup (`app/models/model_loader.py`):**
    - Muat `.joblib` satu kali saat FastAPI startup (`lifespan`), bukan per request.
    - Expose versi aktif melalui `GET /api/v1/models`.
@@ -96,9 +98,20 @@ $$S_{\text{reviews}} = \begin{cases} 0.0 & \text{jika } v_{\max} = 0 \text{ atau
 
 - $v_{\max}$: maksimum `review_count` pada himpunan kandidat yang sedang di-ranking (atau nilai referensi skala atas yang disimpan di artefak ranking). Hasil di-*clamp* pada `[0.0, 1.0]`.
 
-#### D. Skor Akhir & Tie-Breaking
+#### D. Skor Akhir, Hybrid CBF & Tie-Breaking
 
-$$\text{Score} = w_{\text{dist}} S_{\text{dist}} + w_{\text{rating}} S_{\text{rating}} + w_{\text{reviews}} S_{\text{reviews}}$$
+Tanpa `query_text`, skor fitur dasar tetap:
+
+$$\text{BaseScore} = w_{\text{dist}} S_{\text{dist}} + w_{\text{rating}} S_{\text{rating}} + w_{\text{reviews}} S_{\text{reviews}}$$
+
+Bila `query_text` tersedia dan artefak CBF termuat, urutan ditentukan oleh skor **Hybrid CBF** artefak:
+
+$$\text{Score} = \text{clip}\Big(0.70 \cdot \big(w_{\text{dist}} S_{\text{dist,log}} + w_{\text{rating}} S_{\text{bayes,norm}} + w_{\text{reviews}} S_{\text{reviews}}\big) + 0.30 \cdot S_{\text{text}} - \text{penalty},\; 0,\; 1\Big)$$
+
+- `S_text`: cosine similarity TF-IDF query terhadap `text_profile` vendor (vektor artefak untuk vendor yang ada; profil dari nama/tipe/keyword untuk kandidat eksternal), dinormalisasi terhadap similarity tertinggi pada himpunan kandidat.
+- `S_dist,log`: skor jarak log-scaled `1 - (log1p(d)-min)/(max-min)`; `S_bayes,norm`: rating Bayes ternormalisasi min-max; `S_reviews`: `log1p(v)/max log1p(v)`.
+- `penalty = 0.5` bila nama/tipe/keyword vendor memuat `blacklist_keywords` artefak (`bekas`, `loak`, `daur ulang`, `rokok`, `rongsok`) dan pengguna tidak memintanya secara eksplisit; selain itu `0.0`.
+- Bila artefak gagal dimuat, service tetap deterministik memakai `BaseScore` (metadata `scoring_mode=weighted_base_cbf_unavailable`).
 
 Jika terjadi nilai `Score` identik, *tie-breaker* deterministik berurutan adalah:
 1. `distance_km` lebih kecil,
@@ -106,9 +119,7 @@ Jika terjadi nilai `Score` identik, *tie-breaker* deterministik berurutan adalah
 3. `vendor_id` leksikografis menaik (menjamin hasil selalu deterministik).
 
 ### 2.3 Peran `models/ranking-cbf/vendor_cbf_artifact.joblib`
-Artefak `models/ranking-cbf/vendor_cbf_artifact.joblib` (dimuat via `settings.ranking_model_path` di `app/models/model_loader.py`) menyediakan komponen Content-Based Filtering (CBF) dan/atau parameter kalibrasi populasi (`C`, `m`, `v_max_ref`, vectorizer/similarity):
-- `ranking_service.py` menggabungkan skor kecocokan konten CBF dengan bobot dinamis pengguna (`w_dist`, `w_rating`, `w_reviews`) secara deterministik di Python.
-- Sebelum integrasi penuh di Fase 3, inspeksi skema isi `firaza_vendor_classifier.joblib` dan `vendor_cbf_artifact.joblib` menggunakan `joblib.load()` untuk memastikan kontrak input fitur yang tepat.
+Artefak `models/ranking-cbf/vendor_cbf_artifact.joblib` (dimuat via `settings.ranking_model_path` di `app/models/model_loader.py`) menyediakan komponen Content-Based Filtering (CBF): `vectorizer`, `tfidf_matrix`, `vendors_df` (profil teks vendor), parameter kalibrasi `C`/`m`, dan `blacklist_keywords`. `ranking_service.py` memakai komponen tersebut untuk menghitung `score_breakdown` (`content_similarity`, `content_relevance_score`, `content_penalty`, `cbf_*_score`, `scoring_mode`) dan menentukan urutan ranking secara deterministik di Python.
 
 ---
 
