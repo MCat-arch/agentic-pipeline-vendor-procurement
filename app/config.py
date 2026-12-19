@@ -1,7 +1,23 @@
 from functools import lru_cache
+from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _resolve_asset_path(value: str) -> str:
+    """Resolve relative asset paths against package root when CWD differs."""
+    if not value:
+        return value
+    candidate = Path(value)
+    if candidate.is_absolute() or candidate.exists():
+        return value
+    anchored = _PACKAGE_ROOT / candidate
+    if anchored.exists():
+        return str(anchored)
+    return value
 
 
 class Settings(BaseSettings):
@@ -60,6 +76,16 @@ class Settings(BaseSettings):
     enrichment_total_budget_sec: float = 22.0
     enrichment_business_cache_ttl_hours: int = 168
     enrichment_product_cache_ttl_hours: int = 24
+
+    @field_validator(
+        "district_code_mapping_path",
+        "curation_model_path",
+        "ranking_model_path",
+        mode="after",
+    )
+    @classmethod
+    def _normalize_asset_paths(cls, value: str) -> str:
+        return _resolve_asset_path(value)
 
     @property
     def effective_llm_api_key(self) -> str:
