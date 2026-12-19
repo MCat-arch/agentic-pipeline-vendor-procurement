@@ -9,12 +9,13 @@ from app.database.repositories import RecommendationLogRepository
 from app.graph.runner import run_recommendation_with_trace
 from app.schemas.enums import ApiResponseStatus
 from app.schemas.request import UserRequestSchema
-from app.schemas.response import RecommendationResponseSchema
+from app.schemas.response import PublicRecommendationResponse
 from app.services.recommendation_service import (
     RecommendationRunner,
     RecommendationService,
     processing_error_response,
 )
+from app.services.response_formatter import format_public_recommendation_response
 from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -57,7 +58,7 @@ def get_recommendation_service(
 
 @router.post(
     "/recommendations",
-    response_model=RecommendationResponseSchema,
+    response_model=PublicRecommendationResponse,
     responses={
         401: {"description": "Bearer token tidak ada atau tidak valid"},
         422: {"description": "Payload tidak valid atau validation_error"},
@@ -66,7 +67,7 @@ def get_recommendation_service(
 )
 @legacy_router.post(
     "/recommend",
-    response_model=RecommendationResponseSchema,
+    response_model=PublicRecommendationResponse,
     include_in_schema=False,
     responses={
         401: {"description": "Bearer token tidak ada atau tidak valid"},
@@ -86,7 +87,7 @@ async def recommend(
         api_status = ApiResponseStatus.PROCESSING_ERROR
     return JSONResponse(
         status_code=_HTTP_STATUS_BY_RESPONSE[api_status],
-        content=result,
+        content=format_public_recommendation_response(result),
     )
 
 
@@ -108,7 +109,9 @@ async def get_recommendation(
         failed = processing_error_response(
             request_id, "Gagal membaca status rekomendasi"
         )
-        return JSONResponse(status_code=500, content=failed)
+        return JSONResponse(
+            status_code=500, content=format_public_recommendation_response(failed)
+        )
 
     if log is None:
         return JSONResponse(
@@ -130,9 +133,14 @@ async def get_recommendation(
             http_status = 500
         elif response_status == ApiResponseStatus.VALIDATION_ERROR.value:
             http_status = 422
-        return JSONResponse(status_code=http_status, content=stored_response)
+        return JSONResponse(
+            status_code=http_status,
+            content=format_public_recommendation_response(stored_response),
+        )
 
     failed = processing_error_response(
         request_id, "Rekomendasi tidak memiliki hasil akhir"
     )
-    return JSONResponse(status_code=500, content=failed)
+    return JSONResponse(
+        status_code=500, content=format_public_recommendation_response(failed)
+    )

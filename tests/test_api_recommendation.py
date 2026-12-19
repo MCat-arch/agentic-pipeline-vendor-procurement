@@ -159,17 +159,25 @@ def test_post_and_get_recommendations_roundtrip_is_single_writer(
         api_app.dependency_overrides.clear()
 
     assert post.status_code == 200
-    assert post.json()["status"] == "no_recommendation"
+    body = post.json()
+    assert body["status"] == "no_recommendation"
+    assert "recommendations" not in body
+    assert body["vendors"] == []
+    assert body["summary"]["total_vendors"] == 0
+    assert body["message"]
     assert post.headers["X-Request-ID"] == "client-correlation-123"
     assert request_id != "client-correlation-123"
     assert seen["request_id"] == request_id
     assert seen["payload"]["product"]["keyword"] == "sarung"
+    # Log internal tetap menyimpan respons lengkap (mekanisme log tidak berubah).
     assert logs.docs[request_id]["status"] == "completed"
+    assert logs.docs[request_id]["response"]["recommendations"] == []
     assert logs.docs[request_id]["execution_trace"] == [
         {"node": "validate_request", "status": "ok"}
     ]
 
     assert get.status_code == 200
+    assert get.json() == body
     assert get.json()["request_id"] == request_id
     assert missing.status_code == 404
 
@@ -206,17 +214,25 @@ def test_post_recommendations_runner_exception_is_recorded_once_as_failed(
     assert post.status_code == 500
     body = post.json()
     assert body["status"] == "processing_error"
-    assert body["recommendations"] == []
-    assert body["metadata"]["errors"][0]["type"] == "processing_error"
+    assert body["message"] == "Pipeline rekomendasi gagal diproses."
+    assert "recommendations" not in body
+    assert body["vendors"] == []
+    assert set(body["metadata"]) == {
+        "business_enrichment",
+        "product_enrichment",
+        "shipping_enrichment",
+    }
+    assert "errors" not in body["metadata"]
     assert "detail internal rahasia" not in post.text
     assert logs.docs[request_id]["status"] == "failed"
+    # Respons internal lengkap tetap tercatat di log untuk kebutuhan backend.
     assert logs.docs[request_id]["response"]["status"] == "processing_error"
+    assert logs.docs[request_id]["response"]["metadata"]["errors"][0]["type"] == "processing_error"
     assert [call[0] for call in logs.calls[:2]] == ["create", "update"]
     assert logs.calls[1][2] == "failed"
 
     assert get.status_code == 500
-    assert get.json()["status"] == "processing_error"
-    assert get.json()["request_id"] == request_id
+    assert get.json() == body
 
 
 def test_post_recommendations_graph_validation_error_maps_to_422(

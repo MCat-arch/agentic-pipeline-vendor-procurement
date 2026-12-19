@@ -37,6 +37,7 @@ class ProcurementState(TypedDict, total=False):
 
     # Output & Observability
     explanation: dict[str, Any]
+    review_summaries: dict[str, str]
     final_response: dict[str, Any]
     errors: list[dict[str, Any]]
     execution_trace: list[dict[str, Any]]

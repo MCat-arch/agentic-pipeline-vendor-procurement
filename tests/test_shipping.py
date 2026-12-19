@@ -389,11 +389,39 @@ def test_normalize_shipping_response_handles_aliases_and_flags():
     assert len(normalized["rates"]) == 2
     pos = normalized["rates"][1]
     assert pos["courier_code"] == "POS"
+    assert pos["service_code"] == "Kilat"
+    assert pos["service_name"] == "Kilat Khusus"
     assert pos["total_price"] == 10000.0
     assert pos["is_cheapest"] is True
     assert pos["is_fastest"] is True
     assert normalized["rates"][0]["courier_code"] == "JNE"
     assert normalized["rates"][0]["price"] == 15000.0
+
+
+def test_normalize_shipping_response_keeps_provider_service_name_verbatim():
+    normalized = normalize_shipping_response(
+        {
+            "data": {
+                "quote_id": "Q-HALU",
+                "rates": [
+                    {
+                        "courier_code": "SiCepat",
+                        "courier_name": "SiCepat",
+                        "service_code": "HALU",
+                        "service_name": "Harga Mulai Lima Ribu",
+                        "etd": "3-5",
+                        "price": 5100,
+                        "handling_fee": 0,
+                        "total_price": 5100,
+                    }
+                ],
+            }
+        }
+    )
+    rate = normalized["rates"][0]
+    assert rate["service_code"] == "HALU"
+    assert rate["service_name"] == "Harga Mulai Lima Ribu"
+    assert rate["total_price"] == 5100.0
 
 
 @pytest.mark.asyncio
@@ -459,6 +487,8 @@ async def test_adapter_get_rates_uses_get_header_and_normalizes_data():
         request_id="R1",
     )
     assert result["quote_id"] == "Q-1"
+    assert result["rates"][0]["service_code"] == "REG"
+    assert result["rates"][0]["service_name"] == "Reguler"
     assert result["rates"][0]["total_price"] == 12000.0
     assert quota.events()[-1]["status"] == "success"
     assert quota.events()[-1]["request_id"] == "R1"

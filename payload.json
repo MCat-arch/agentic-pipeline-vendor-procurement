@@ -1,0 +1,27 @@
+{
+  "product": {
+    "category": "sarung",
+    "keyword": "sarung",
+    "specifications": {},
+    "quantity": 2,
+    "unit": "pcs"
+  },
+  "user_location": {
+    "latitude": -7.2575,
+    "longitude": 112.7521,
+    "address_text": "Surabaya"
+  },
+  "max_distance_km": 15,
+  "top_k": 3,
+  "weights": {
+    "distance": 0.4,
+    "rating": 0.3,
+    "review_count": 0.3
+  },
+  "shipping": {
+    "enabled": true,
+    "weight_per_unit_gram": 500,
+    "item_value_idr": 200000
+  },
+  "language": "id"
+}

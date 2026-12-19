@@ -5,15 +5,16 @@ from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 
+from app.agents.review_summarizer import REVIEW_NOT_AVAILABLE_NOTE, review_note
 from app.graph.nodes.common import trace_entry
 from app.graph.state import ProcurementState
 from app.schemas.enums import ApiResponseStatus
 from app.schemas.response import (
     RankedVendorOutput,
+    RankedVendorSchema,
     RecommendationExplanation,
     RecommendationResponseSchema,
 )
-from app.schemas.vendor import VendorSchema
 from app.schemas.enrichment import BusinessEnrichmentSchema
 from app.schemas.product import ProductExtractionSchema
 from app.schemas.shipping import ShippingResponseSchema
@@ -47,11 +48,17 @@ def _build_recommendations(
     business = state.get("business_enrichment_results") or {}
     product = state.get("product_enrichment_results") or {}
     shipping = state.get("shipping_results") or {}
+    review_summaries = state.get("review_summaries") or {}
+    language = str((state.get("request") or {}).get("language") or "id")
     now_iso = datetime.now(timezone.utc).isoformat()
 
     outputs: list[RankedVendorOutput] = []
     for row in selected:
         vendor_id = str(row["vendor_id"])
+        vendor_payload = dict(row["vendor"])
+        vendor_payload["review_summary"] = review_summaries.get(vendor_id) or review_note(
+            REVIEW_NOT_AVAILABLE_NOTE, language
+        )
         business_payload = business.get(vendor_id) or {
             "status": "unavailable",
             "error_reason": "BUSINESS_ENRICHMENT_NOT_AVAILABLE",
@@ -70,7 +77,7 @@ def _build_recommendations(
                 rank=int(row["rank"]),
                 ranking_score=float(row["ranking_score"]),
                 curation_status="VALID",
-                vendor=VendorSchema.model_validate(row["vendor"]),
+                vendor=RankedVendorSchema.model_validate(vendor_payload),
                 business_enrichment=BusinessEnrichmentSchema.model_validate(
                     business_payload
                 ),

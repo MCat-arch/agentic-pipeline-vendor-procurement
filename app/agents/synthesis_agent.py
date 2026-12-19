@@ -23,7 +23,15 @@ Strict rules:
 5. Highlight meaningful differences across the selected vendors (distance, rating/reviews, product match, price/shipping availability).
 6. Explicitly note incomplete product or shipping data in the limitations list.
 7. Do not claim a vendor is legally verified or guarantees quality without explicit evidence.
-8. Write the entire output in the requested language ("id" for Indonesian, "en" for English)."""
+8. Write the entire output in the requested language ("id" for Indonesian, "en" for English).
+9. Keep `summary` to at most 2-3 concise sentences. It MUST name the rank-1 vendor (from `vendor.nama_toko`) as the main recommendation, state its rank, and briefly describe the completeness of product data across the list. Do not claim all vendors are operational or that business hours are clear unless the input explicitly contains that data.
+10. Keep each entry in `vendor_explanations` to 1-2 concise, natural sentences explaining that vendor's recommendation using its rank, Google Maps rating, distance, product data completeness, and shipping status when available. Keep the same order as the recommendations.
+11. In `vendor_explanations`, do not repeat every vendor field (such as address, contact, website, or full product details) and do not invent claims not supported by the data.
+12. Numeric values for rank, ranking score, rating, review count, and distance MUST be copied verbatim from the structured JSON; never calculate, round, reformat, or invent them. Do not write numeric product price, weight, stock, or shipping price values in narrative text; those already appear in the structured fields.
+13. Avoid superlative or comparative claims such as "terbaik", "termurah", "tercepat", or comparisons against other vendors. Describe each vendor's own attributes, without ranking them against each other. You may call the rank-1 vendor "rekomendasi utama" because that follows the given rank. Describe distance, rating, and product completeness based on the structured data instead of vague labels.
+14. For product match status, use natural language ("kecocokan produk sebagian", "produk tidak ditemukan", "produk cocok") instead of raw enum codes such as partially_matched, not_found, or matched.
+15. Never call product data "lengkap"/"complete" unless matched_product_name, unit_price, weight_per_unit_gram, and stock_status are ALL non-null for that vendor. If match status is partially_matched, say "data produk baru cocok sebagian"; if not_found, say "data produk belum ditemukan".
+16. Do not use vague review-count judgments such as "banyak ulasan" or "sedikit ulasan"; quote the exact review_count from the data instead."""
 
 
 class LLMSynthesisError(RuntimeError):

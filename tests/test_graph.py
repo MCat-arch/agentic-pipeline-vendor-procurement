@@ -5,6 +5,10 @@ import pytest
 from app.config import get_settings
 from app.graph.builder import build_graph
 from app.graph.deps import GraphDependencies
+from app.graph.nodes.synthesis import (
+    _build_fallback_explanation,
+    build_synthesis_payload,
+)
 from app.models.model_loader import model_loader
 from app.services.curation_service import CurationService
 from app.services.ranking_service import RankingService
@@ -141,6 +145,7 @@ def make_deps(
     product=None,
     shipping=None,
     synthesis=None,
+    review_summarizer=None,
     curation_repo=None,
 ):
     return GraphDependencies(
@@ -155,6 +160,7 @@ def make_deps(
         product_enrichment=product,
         shipping_enrichment=shipping,
         synthesis=synthesis,
+        review_summarizer=review_summarizer,
     )
 
 
@@ -290,7 +296,15 @@ async def test_graph_success_end_to_end():
     assert first["product_enrichment"]["unit_price"] == 50000.0
     assert first["shipping"]["status"] == "available"
     assert first["shipping"]["rates"][0]["price"] == 12000.0
-    assert response["explanation"]["summary"] == "Ringkasan LLM atas vendor terpilih."
+    assert response["explanation"]["summary"] == (
+        "Aisyah Sarung Premium menjadi rekomendasi utama (peringkat 1 dari 2); "
+        "data produknya sudah lengkap dan cocok dengan permintaan. "
+        "Seluruh vendor dalam daftar memiliki data produk yang sudah lengkap."
+    )
+    assert "peringkat 1 dari 2" in response["explanation"]["vendor_explanations"][0]
+    assert "rating Google Maps 4,8 dari 100 ulasan" in (
+        response["explanation"]["vendor_explanations"][0]
+    )
 
     expected_nodes = [
         "validate_request",
@@ -485,7 +499,9 @@ async def test_graph_synthesis_failure_keeps_ranking_and_returns_partial_success
     # Invariant: ranking identik walau synthesis gagal.
     assert signature(fail_response) == signature(ok_response)
     assert fail_response["explanation"] is not None
-    assert fail_response["explanation"]["summary"].startswith("2 vendor direkomendasikan")
+    assert fail_response["explanation"]["summary"].startswith(
+        "Aisyah Sarung Premium menjadi rekomendasi utama (peringkat 1 dari 2)"
+    )
     assert any(
         "Penjelasan disusun otomatis" in item
         for item in fail_response["explanation"]["limitations"]
@@ -495,6 +511,120 @@ async def test_graph_synthesis_failure_keeps_ranking_and_returns_partial_success
     assert "synthesis_failed" in error_types
     assert fail_state["synthesis_metadata"]["source"] == "deterministic_fallback"
     assert fail_state["enrichment_metadata"]["invariant_passed"] is True
+
+
+def test_synthesis_payload_uses_vendor_distance_and_natural_fallback_reason():
+    state = {
+        "request_id": "req-fallback",
+        "request": {"product": {"keyword": "sarung"}, "language": "id"},
+        "selected_vendors": [
+            {
+                "vendor_id": "V1",
+                "rank": 1,
+                "ranking_score": 0.9,
+                "distance_km": 3.8,
+                "vendor": {
+                    "nama_toko": "Surya Baru",
+                    "jarak": 4.68,
+                    "review": 4.9,
+                    "review_count": 190,
+                    "review_user": None,
+                },
+            }
+        ],
+        "business_enrichment_results": {},
+        "product_enrichment_results": {
+            "V1": {"match_status": "partially_matched"}
+        },
+        "shipping_results": {"V1": {"status": "available", "rates": []}},
+    }
+    payload = build_synthesis_payload(state)
+    assert payload["recommendations"][0]["distance_km"] == 4.68
+
+    explanation = _build_fallback_explanation(payload)
+    reason = explanation["vendor_explanations"][0]
+    assert explanation["summary"].startswith(
+        "Surya Baru menjadi rekomendasi utama (peringkat 1)"
+    )
+    assert "data produknya baru cocok sebagian" in explanation["summary"]
+    assert "4,68 km" in reason
+    assert "3.8" not in reason and "3,8" not in reason
+    assert "peringkat 1" in reason
+    assert "skor" not in reason.lower()
+    assert "partially_matched" not in reason
+    assert "not_found" not in reason
+    assert "data produknya baru cocok sebagian" in reason.lower()
+    assert "4,9" in reason and "190 ulasan" in reason
+    assert len([s for s in reason.split(". ") if s.strip()]) <= 2
+
+    payload["recommendations"][0]["product_enrichment"] = {
+        "match_status": "not_found"
+    }
+    reason_not_found = _build_fallback_explanation(payload)["vendor_explanations"][0]
+    assert "data produknya belum ditemukan" in reason_not_found.lower()
+    assert "not_found" not in reason_not_found
+
+    # match_status matched tanpa field lengkap tidak boleh disebut lengkap.
+    payload["recommendations"][0]["product_enrichment"] = {
+        "match_status": "matched",
+        "matched_product_name": "Sarung Katun",
+        "unit_price": None,
+        "weight_per_unit_gram": 300.0,
+        "stock_status": "tersedia",
+    }
+    incomplete_reason = _build_fallback_explanation(payload)["vendor_explanations"][0]
+    assert "data produknya belum lengkap" in incomplete_reason.lower()
+    assert "sudah lengkap" not in incomplete_reason.lower()
+
+
+@pytest.mark.asyncio
+async def test_graph_llm_cannot_regenerate_ranking_rating_or_distance():
+    docs = [
+        valid_vendor("V1", review=4.8, review_count=100, jarak=2.4),
+        valid_vendor(
+            "V2",
+            nama_toko="Toko Handuk Sumber",
+            review=4.2,
+            review_count=10,
+            lon=112.80,
+        ),
+    ]
+
+    async def misleading_synthesis(*, payload, language):
+        return {
+            "summary": "Toko fiktif peringkat 9 dengan rating 1,0 dan jarak 99 km.",
+            "vendor_explanations": [
+                "Rating 1,0 dan jarak 99 km." for _ in payload["recommendations"]
+            ],
+            "limitations": ["Catatan batas dari LLM."],
+        }
+
+    deps = make_deps(
+        FakeVendorRepository(docs),
+        business=business_success,
+        product=product_success,
+        shipping=shipping_success,
+        synthesis=misleading_synthesis,
+    )
+    state = await invoke_graph(make_request(top_k=2), deps, request_id="grounded-llm")
+    response = state["final_response"]
+    explanation = response["explanation"]
+
+    assert response["status"] == "success"
+    assert state["synthesis_metadata"]["source"] == "llm"
+    assert explanation["summary"].startswith(
+        "Aisyah Sarung Premium menjadi rekomendasi utama (peringkat 1 dari 2)"
+    )
+    assert "Toko fiktif" not in explanation["summary"]
+    assert "99 km" not in explanation["summary"]
+    assert "1,0" not in explanation["summary"]
+    first_reason = explanation["vendor_explanations"][0]
+    assert "peringkat 1 dari 2" in first_reason
+    assert "rating Google Maps 4,8 dari 100 ulasan" in first_reason
+    assert "berjarak 2,4 km dari lokasi Anda" in first_reason
+    assert "99 km" not in first_reason
+    assert "1,0" not in first_reason
+    assert explanation["limitations"] == ["Catatan batas dari LLM."]
 
 
 @pytest.mark.asyncio
@@ -548,6 +678,113 @@ async def test_graph_enrichment_failure_isolated_per_vendor():
     assert by_id["V2"]["shipping"]["status"] == "available"
     assert state["enrichment_metadata"]["invariant_passed"] is True
     assert state["enrichment_metadata"]["all_tasks_success"] is False
+
+
+@pytest.mark.asyncio
+async def test_graph_review_summary_is_per_vendor_and_hides_raw_reviews():
+    docs = [
+        valid_vendor(
+            "V1",
+            review=4.6,
+            review_count=2,
+            review_user=[
+                {
+                    "nama": "Aisyah",
+                    "rating": 5,
+                    "isi_review": "Pelayanan ramah, harga murah.",
+                    "tanggal_review": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "nama": "Budi",
+                    "rating": 4,
+                    "isi_review": "Barang lengkap.",
+                    "tanggal_review": "2026-01-02T00:00:00Z",
+                },
+            ],
+        ),
+        valid_vendor(
+            "V2",
+            nama_toko="Toko Handuk Sumber",
+            tipe_toko="Grosir",
+            review=4.2,
+            review_count=0,
+            review_user=None,
+            lon=112.80,
+        ),
+    ]
+    seen = {}
+
+    async def summarize_reviews(*, vendors, language, request_id=None):
+        seen["vendors"] = vendors
+        seen["language"] = language
+        seen["request_id"] = request_id
+        return {
+            "V1": "Pelanggan memuji pelayanan ramah, harga murah, dan barang lengkap.",
+            "V2": "Kesimpulan karangan yang tidak boleh dipakai.",
+        }
+
+    deps = make_deps(
+        FakeVendorRepository(docs),
+        business=business_success,
+        product=product_success,
+        shipping=shipping_success,
+        synthesis=synthesis_success,
+        review_summarizer=summarize_reviews,
+    )
+    state = await invoke_graph(make_request(top_k=2), deps, request_id="review-1")
+    response = state["final_response"]
+
+    assert response["status"] == "success"
+    by_id = {item["vendor_id"]: item for item in response["recommendations"]}
+    v1_vendor = by_id["V1"]["vendor"]
+    v2_vendor = by_id["V2"]["vendor"]
+    assert "review_user" not in v1_vendor
+    assert "review_user" not in v2_vendor
+    assert v1_vendor["review"] == 4.6
+    assert v1_vendor["review_count"] == 2
+    assert v1_vendor["review_summary"].startswith("Pelanggan memuji")
+    assert v2_vendor["review"] == 4.2
+    assert "belum tersedia" in v2_vendor["review_summary"]
+    assert "tidak boleh dipakai" not in v2_vendor["review_summary"]
+    assert seen["language"] == "id"
+    assert seen["request_id"] == "review-1"
+    sent_by_id = {item["vendor_id"]: item for item in seen["vendors"]}
+    assert sent_by_id["V1"]["reviews"][0]["isi_review"] == "Pelayanan ramah, harga murah."
+    assert sent_by_id["V2"]["reviews"] == []
+    # Data lain di objek vendor tetap utuh.
+    assert v1_vendor["nama_toko"] == "Aisyah Sarung Premium"
+    assert v1_vendor["source"] == "internal_db"
+    assert v1_vendor["keyword"] == "sarung"
+
+
+@pytest.mark.asyncio
+async def test_graph_review_summary_failure_keeps_status_and_notes():
+    docs = [
+        valid_vendor(
+            "V1",
+            review_user=[{"nama": "A", "rating": 5, "isi_review": "Mantap."}],
+        ),
+    ]
+
+    async def failing_summarizer(*, vendors, language, request_id=None):
+        raise RuntimeError("LLM ringkasan down")
+
+    deps = make_deps(
+        FakeVendorRepository(docs),
+        business=business_success,
+        product=product_success,
+        shipping=shipping_success,
+        synthesis=synthesis_success,
+        review_summarizer=failing_summarizer,
+    )
+    state = await invoke_graph(make_request(top_k=1), deps)
+    response = state["final_response"]
+
+    assert response["status"] == "success"
+    vendor = response["recommendations"][0]["vendor"]
+    assert "review_user" not in vendor
+    assert "belum dapat dibuat" in vendor["review_summary"]
+    assert response["metadata"]["error_count"] == 0
 
 
 @pytest.mark.asyncio

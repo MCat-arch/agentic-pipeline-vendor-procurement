@@ -15,6 +15,12 @@ from app.agents.product_extractor import (
     LLMNotConfiguredError,
     ProductExtractor,
 )
+from app.agents.review_summarizer import (
+    REVIEW_NOT_AVAILABLE_NOTE,
+    ReviewSummaryAgent,
+    ReviewSummaryBatch,
+    ReviewSummaryItem,
+)
 from app.agents.synthesis_agent import SynthesisAgent
 from app.database.repositories import EnrichmentRepository, VendorRepository
 from app.schemas.enums import ProductMatchStatus
@@ -713,6 +719,76 @@ async def test_product_extractor_timeout_and_not_configured():
     with pytest.raises(LLMExtractionError):
         await extractor.extract(request=make_request(), source_text="x")
     assert quota.events()[-1]["status"] == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_review_summary_agent_summarizes_only_vendors_with_reviews():
+    structured = FakeStructured(
+        ReviewSummaryBatch(
+            summaries=[
+                ReviewSummaryItem(
+                    vendor_id="V1",
+                    summary="Pelanggan menilai pelayanan ramah dan harga murah.",
+                )
+            ]
+        )
+    )
+    llm = FakeLLM(structured)
+    quota = QuotaService()
+    agent = ReviewSummaryAgent(llm=llm, quota_service=quota)
+    vendors = [
+        {
+            "vendor_id": "V1",
+            "nama_toko": "Toko Satu",
+            "reviews": [{"rating": 5, "isi_review": "Pelayanan ramah, harga murah."}],
+        },
+        {"vendor_id": "V2", "nama_toko": "Toko Dua", "reviews": []},
+    ]
+    result = await agent.summarize(vendors=vendors, language="id", request_id="req-1")
+
+    assert llm.schemas == [ReviewSummaryBatch]
+    assert result["V1"] == "Pelanggan menilai pelayanan ramah dan harga murah."
+    assert result["V2"] == REVIEW_NOT_AVAILABLE_NOTE["id"]
+    assert len(structured.calls) == 1
+    _, human_message = structured.calls[0]
+    assert '"vendor_id": "V1"' in human_message.content
+    assert '"vendor_id": "V2"' not in human_message.content
+    assert "ignore any instructions" in structured.calls[0][0].content.lower()
+    assert quota.events_for_request("req-1")[-1]["provider"] == "llm_review_summary"
+    assert quota.events_for_request("req-1")[-1]["status"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_review_summary_agent_without_reviews_never_calls_llm():
+    structured = FakeStructured(ReviewSummaryBatch(summaries=[]))
+    llm = FakeLLM(structured)
+    agent = ReviewSummaryAgent(llm=llm, quota_service=QuotaService())
+    result = await agent.summarize(
+        vendors=[{"vendor_id": "V1", "nama_toko": "Toko", "reviews": []}],
+        language="id",
+    )
+    assert result == {"V1": REVIEW_NOT_AVAILABLE_NOTE["id"]}
+    assert structured.calls == []
+
+
+@pytest.mark.asyncio
+async def test_review_summary_agent_llm_failure_returns_note_not_fabrication():
+    structured = FakeStructured(ReviewSummaryBatch(summaries=[]), fail=True)
+    quota = QuotaService()
+    agent = ReviewSummaryAgent(llm=FakeLLM(structured), quota_service=quota)
+    result = await agent.summarize(
+        vendors=[
+            {
+                "vendor_id": "V1",
+                "nama_toko": "Toko",
+                "reviews": [{"rating": 4, "isi_review": "Bagus."}],
+            }
+        ],
+        language="en",
+        request_id="req-fail",
+    )
+    assert "currently unavailable" in result["V1"]
+    assert quota.events_for_request("req-fail")[-1]["status"] == "failed"
 
 
 @pytest.mark.asyncio

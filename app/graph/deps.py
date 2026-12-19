@@ -21,6 +21,7 @@ from app.services.retrieval_service import FastEmbedQueryEmbedder
 ExternalDiscoveryFn = Callable[..., Awaitable[list[dict[str, Any]]]]
 EnrichmentFn = Callable[..., Awaitable[dict[str, Any]]]
 SynthesisFn = Callable[..., Awaitable[dict[str, Any]]]
+ReviewSummarizerFn = Callable[..., Awaitable[dict[str, str]]]
 
 
 @dataclass
@@ -38,6 +39,9 @@ class GraphDependencies:
       -> dict ``ShippingResponseSchema``.
     - ``synthesis(payload=..., language=...)`` -> dict
       ``RecommendationExplanation``.
+    - ``review_summarizer(vendors=..., language=..., request_id=...)`` -> dict
+      ``vendor_id -> ringkasan review`` (keterangan deterministik bila review
+      tidak tersedia atau LLM gagal).
 
     Provider ``None`` berarti fitur belum dikonfigurasi; node akan mengisi
     status ``unavailable``/``skipped`` yang eksplisit, bukan mengarang data.
@@ -54,6 +58,7 @@ class GraphDependencies:
     product_enrichment: Optional[EnrichmentFn] = None
     shipping_enrichment: Optional[EnrichmentFn] = None
     synthesis: Optional[SynthesisFn] = None
+    review_summarizer: Optional[ReviewSummarizerFn] = None
 
 
 def get_dependencies(config: Optional[RunnableConfig]) -> GraphDependencies:
@@ -70,6 +75,7 @@ def get_dependencies(config: Optional[RunnableConfig]) -> GraphDependencies:
 def get_default_dependencies() -> GraphDependencies:
     """Dependency produksi: MongoDB aktif + artefak model + tools Tahap 04."""
     from app.agents.product_extractor import ProductExtractor
+    from app.agents.review_summarizer import ReviewSummaryAgent
     from app.agents.synthesis_agent import SynthesisAgent
     from app.database.mongodb import get_database
     from app.database.repositories import (
@@ -142,6 +148,21 @@ def get_default_dependencies() -> GraphDependencies:
         else None
     )
 
+    review_summarizer_agent = (
+        ReviewSummaryAgent(
+            api_key=llm_api_key,
+            base_url=settings.llm_base_url,
+            model=settings.synthesis_model or settings.llm_model,
+            timeout_sec=min(
+                float(settings.request_timeout_sec),
+                max(20.0, float(settings.llm_extraction_timeout_sec) * 1.5),
+            ),
+            quota_service=quota,
+        )
+        if llm_api_key
+        else None
+    )
+
     enrichment_service = EnrichmentService(
         settings=settings,
         enrichment_repository=enrichment_repository,
@@ -186,4 +207,7 @@ def get_default_dependencies() -> GraphDependencies:
         product_enrichment=enrichment_service.product_enrichment,
         shipping_enrichment=shipping_service.shipping_enrichment,
         synthesis=synthesis_agent.synthesize if synthesis_agent else None,
+        review_summarizer=(
+            review_summarizer_agent.summarize if review_summarizer_agent else None
+        ),
     )
