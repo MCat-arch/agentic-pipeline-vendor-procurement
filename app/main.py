@@ -6,6 +6,7 @@ from typing import Optional
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from app.api.discovery import router as discovery_router
 from app.api.health import public_router as health_public_router
 from app.api.health import router as health_router
 from app.api.models import router as models_router
@@ -15,6 +16,8 @@ from app.api.shipping import legacy_router as legacy_shipping_router
 from app.api.shipping import router as shipping_router
 from app.api.vendors import router as vendors_router
 from app.config import Settings, get_settings
+from app.database.bootstrap import initialize_mongodb
+from app.database.mongodb import close_mongodb
 from app.models.model_loader import model_loader
 from app.utils.logging import configure_logging, get_logger
 
@@ -49,7 +52,9 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         # Muat artefak Model 1 & Model 2 satu kali; loader tidak melempar error
         # bila artefak hilang/rusak (status dilaporkan lewat /health & /models).
         model_loader.load()
+        await initialize_mongodb()
         yield
+        await close_mongodb()
         logger.info("Shutting down %s", active_settings.app_name)
 
     docs_enabled = active_settings.expose_api_docs
@@ -79,6 +84,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     application.include_router(health_router)
     application.include_router(models_router)
     application.include_router(recommendation_router)
+    application.include_router(discovery_router)
     application.include_router(vendors_router)
     application.include_router(shipping_router)
 

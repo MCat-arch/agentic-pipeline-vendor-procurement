@@ -20,6 +20,14 @@ def route_after_validation(
     return "retrieve_internal_vendors"
 
 
+def route_after_validation_discovery(
+    state: ProcurementState,
+) -> Literal["discover_external_vendors", "build_response"]:
+    if _has_error(state, "validation_error"):
+        return "build_response"
+    return "discover_external_vendors"
+
+
 def route_after_retrieval(
     state: ProcurementState,
 ) -> Literal["normalize_candidates", "build_response"]:
@@ -30,23 +38,17 @@ def route_after_retrieval(
 
 def route_after_curation(
     state: ProcurementState,
-) -> Literal["discover_external_vendors", "rank_vendors", "build_response"]:
-    """Percabangan pasca-kurasi (post-curation sufficiency, docs/03 §4.1).
+) -> Literal["rank_vendors", "build_response"]:
+    """Percabangan pasca-kurasi (docs/03 §4.1), tanpa fallback otomatis.
 
-    1. Valid count < target dan fallback belum jalan -> discovery eksternal.
-    2. Valid count == 0 (fallback sudah jalan) -> no_recommendation.
-    3. Valid count >= 1 -> ranking (walau kurang dari target).
+    1. ``processing_error`` -> ``build_response``.
+    2. ``valid_count == 0`` -> ``build_response`` (no_recommendation).
+    3. ``valid_count >= 1`` -> ``rank_vendors`` seadanya sesuai jumlah valid.
     """
     if _has_error(state, "processing_error"):
         return "build_response"
 
-    request = state.get("request") or {}
-    target = int(request.get("top_k", 3))
     valid_count = len(state.get("valid_vendors") or [])
-    fallback_executed = bool(state.get("fallback_executed", False))
-
-    if valid_count < target and not fallback_executed:
-        return "discover_external_vendors"
     if valid_count == 0:
         return "build_response"
     return "rank_vendors"

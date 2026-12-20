@@ -95,6 +95,13 @@ class EnrichmentService:
         request = _as_dict(request)
         vendor_id = str(vendor.get("id") or "") or None
         request_id = request.get("_request_id")
+        source = str(vendor.get("source") or "")
+        raw_reviews = vendor.get("review_user")
+        reviews: list[dict[str, Any]] = (
+            [dict(item) for item in raw_reviews if isinstance(item, dict)]
+            if isinstance(raw_reviews, list)
+            else []
+        )
 
         if self.repository is not None and vendor_id:
             try:
@@ -102,12 +109,16 @@ class EnrichmentService:
             except Exception:  # noqa: BLE001 - cache opsional
                 cached = None
             if isinstance(cached, dict) and isinstance(cached.get("payload"), dict):
-                try:
-                    return BusinessEnrichmentSchema.model_validate(
-                        cached["payload"]
-                    ).model_dump(mode="json")
-                except Exception:  # noqa: BLE001 - cache korup diabaikan
-                    pass
+                cached_payload = cached["payload"]
+                # Cache lama untuk vendor Google Places belum punya field
+                # reviews; ambil ulang sekali agar ringkasan AI bisa dibuat.
+                if source != "google_places" or "reviews" in cached_payload:
+                    try:
+                        return BusinessEnrichmentSchema.model_validate(
+                            cached_payload
+                        ).model_dump(mode="json")
+                    except Exception:  # noqa: BLE001 - cache korup diabaikan
+                        pass
 
         location = _as_dict(vendor.get("location"))
         formatted_address = location.get("address") or None
@@ -131,10 +142,12 @@ class EnrichmentService:
         sources: list[str] = ["internal_db"] if has_internal else []
 
         # Lengkapi alamat/kontak/website yang belum lengkap lewat Places Details.
+        # Untuk vendor eksternal, ambil juga teks ulasan (maks. 5) bila belum ada.
         incomplete = not (formatted_address and phone and website)
+        needs_external_reviews = source == "google_places" and not reviews
         place_id = vendor.get("place_id")
         if (
-            incomplete
+            (incomplete or needs_external_reviews)
             and place_id
             and self.places_client is not None
             and getattr(self.places_client, "configured", True)
@@ -162,6 +175,15 @@ class EnrichmentService:
                 if not business_status and details.get("business_status"):
                     business_status = str(details["business_status"]).strip()
                     details_added = True
+                if not reviews and isinstance(details.get("reviews"), list):
+                    parsed_reviews = [
+                        dict(item)
+                        for item in details["reviews"]
+                        if isinstance(item, dict)
+                    ]
+                    if parsed_reviews:
+                        reviews = parsed_reviews
+                        details_added = True
                 if details_added or not has_internal:
                     sources.append("google_places")
 
@@ -208,6 +230,7 @@ class EnrichmentService:
                 business_status,
                 district_code,
                 district_name,
+                reviews,
             ]
         )
         if not has_any:
@@ -235,6 +258,7 @@ class EnrichmentService:
             business_status=business_status,
             district_code=district_code,
             district_name=district_name,
+            reviews=reviews,
             provenance=provenance,
         ).model_dump(mode="json")
 

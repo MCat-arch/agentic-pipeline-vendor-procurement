@@ -1,10 +1,14 @@
-"""Entry point pemanggilan workflow rekomendasi."""
+"""Entry point pemanggilan workflow rekomendasi & AI discovery."""
 
 from dataclasses import dataclass, field
 import uuid
 from typing import Any, Optional
 
-from app.graph.builder import DEFAULT_RECURSION_LIMIT, build_graph
+from app.graph.builder import (
+    DEFAULT_RECURSION_LIMIT,
+    build_discovery_graph,
+    build_graph,
+)
 from app.graph.deps import GraphDependencies, get_default_dependencies
 
 
@@ -16,16 +20,16 @@ class RecommendationRunResult:
     execution_trace: list[dict[str, Any]] = field(default_factory=list)
 
 
-async def run_recommendation_with_trace(
+async def _run_graph_with_trace(
+    graph: Any,
     request_payload: dict[str, Any],
     *,
     request_id: Optional[str] = None,
     deps: Optional[GraphDependencies] = None,
     recursion_limit: int = DEFAULT_RECURSION_LIMIT,
 ) -> RecommendationRunResult:
-    """Jalankan graph lengkap dan kembalikan respons final + trace."""
+    """Jalankan graph terkompilasi dan kembalikan respons final + trace."""
     active_deps = deps or get_default_dependencies()
-    graph = build_graph()
     initial_state: dict[str, Any] = {"request": request_payload}
     if request_id:
         initial_state["request_id"] = request_id
@@ -48,6 +52,23 @@ async def run_recommendation_with_trace(
     )
 
 
+async def run_recommendation_with_trace(
+    request_payload: dict[str, Any],
+    *,
+    request_id: Optional[str] = None,
+    deps: Optional[GraphDependencies] = None,
+    recursion_limit: int = DEFAULT_RECURSION_LIMIT,
+) -> RecommendationRunResult:
+    """Jalankan flow utama (internal only) dan kembalikan respons + trace."""
+    return await _run_graph_with_trace(
+        build_graph(),
+        request_payload,
+        request_id=request_id,
+        deps=deps,
+        recursion_limit=recursion_limit,
+    )
+
+
 async def run_recommendation(
     request_payload: dict[str, Any],
     *,
@@ -55,8 +76,42 @@ async def run_recommendation(
     deps: Optional[GraphDependencies] = None,
     recursion_limit: int = DEFAULT_RECURSION_LIMIT,
 ) -> dict[str, Any]:
-    """Jalankan graph lengkap dan kembalikan ``RecommendationResponseSchema`` dict."""
+    """Jalankan flow utama dan kembalikan ``RecommendationResponseSchema`` dict."""
     outcome = await run_recommendation_with_trace(
+        request_payload,
+        request_id=request_id,
+        deps=deps,
+        recursion_limit=recursion_limit,
+    )
+    return outcome.response
+
+
+async def run_ai_discovery_with_trace(
+    request_payload: dict[str, Any],
+    *,
+    request_id: Optional[str] = None,
+    deps: Optional[GraphDependencies] = None,
+    recursion_limit: int = DEFAULT_RECURSION_LIMIT,
+) -> RecommendationRunResult:
+    """Jalankan flow AI discovery (Google Places) dan kembalikan respons + trace."""
+    return await _run_graph_with_trace(
+        build_discovery_graph(),
+        request_payload,
+        request_id=request_id,
+        deps=deps,
+        recursion_limit=recursion_limit,
+    )
+
+
+async def run_ai_discovery(
+    request_payload: dict[str, Any],
+    *,
+    request_id: Optional[str] = None,
+    deps: Optional[GraphDependencies] = None,
+    recursion_limit: int = DEFAULT_RECURSION_LIMIT,
+) -> dict[str, Any]:
+    """Jalankan flow AI discovery dan kembalikan respons internal lengkap."""
+    outcome = await run_ai_discovery_with_trace(
         request_payload,
         request_id=request_id,
         deps=deps,

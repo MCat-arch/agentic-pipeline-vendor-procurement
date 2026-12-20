@@ -8,11 +8,13 @@ log internal di MongoDB.
 
 from __future__ import annotations
 
+import json
 import math
 import re
+from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
-from app.schemas.response import PublicRecommendationResponse
+from app.schemas.response import AiDiscoveryResponse, PublicRecommendationResponse
 
 _STATUS_MESSAGES = {
     "success": "Rekomendasi vendor berhasil dibuat.",
@@ -189,7 +191,9 @@ def _format_vendor(item: Mapping[str, Any], index: int, reasons: list[Any]) -> d
     shipping = _dict(item.get("shipping"))
     location = _dict(vendor.get("location"))
     reason = reasons[index] if index < len(reasons) else None
-    distance_km = _number(vendor.get("jarak"))
+    distance_km = _number(vendor.get("distance_km"))
+    if distance_km is None:
+        distance_km = _number(vendor.get("jarak"))
     public_reason = _align_reason_distance(
         _limit_sentences(reason, 2), distance_km
     )
@@ -276,3 +280,136 @@ def format_public_recommendation_response(
         },
     }
     return PublicRecommendationResponse.model_validate(payload).model_dump(mode="json")
+
+
+def _review_sort_key(entry: Mapping[str, Any]) -> tuple[int, float]:
+    """Timestamp ISO terbaru di depan; item tanpa timestamp valid di belakang."""
+    raw_ts = entry.get("tanggal_review")
+    if not raw_ts:
+        return (1, 0.0)
+    try:
+        parsed = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return (1, 0.0)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return (0, -parsed.timestamp())
+
+
+def _latest_reviews(raw_reviews: Any, max_reviews: int = 10) -> list[dict[str, Any]]:
+    """Ambil maksimal ``max_reviews`` ulasan terbaru (defense-in-depth)."""
+    if isinstance(raw_reviews, str):
+        try:
+            raw_reviews = json.loads(raw_reviews)
+        except (TypeError, ValueError):
+            return []
+    if not isinstance(raw_reviews, list):
+        return []
+    reviews = [dict(item) for item in raw_reviews if isinstance(item, Mapping)]
+    reviews.sort(key=_review_sort_key)
+    return reviews[:max_reviews] if max_reviews > 0 else []
+
+
+def _vendor_record(item: Mapping[str, Any]) -> dict[str, Any]:
+    """Susun dokumen ``vendors`` lengkap dari vendor + hasil enrichment."""
+    vendor = _dict(item.get("vendor"))
+    business = _dict(item.get("business_enrichment"))
+    location = _dict(vendor.get("location"))
+    latitude = _number(location.get("latitude"))
+    longitude = _number(location.get("longitude"))
+    if latitude is None or longitude is None:
+        raise ValueError("Vendor tidak memiliki koordinat lokasi yang valid")
+    distance_km = _number(vendor.get("distance_km"))
+    if distance_km is None:
+        distance_km = _number(vendor.get("jarak"))
+    keakuratan = _number(vendor.get("keakuratan"))
+    if keakuratan is None:
+        keakuratan = _number(vendor.get("curation_keakuratan"))
+    place_id = _clean_str(vendor.get("place_id"))
+    source = _clean_str(vendor.get("source")) or "google_places"
+    return {
+        "id": str(vendor.get("id") or item.get("vendor_id") or ""),
+        "keyword": _clean_str(vendor.get("keyword")) or "",
+        "nama_toko": _clean_str(vendor.get("nama_toko")) or "",
+        "tipe_toko": _clean_str(vendor.get("tipe_toko")),
+        "keakuratan": keakuratan,
+        "jarak": distance_km,
+        "review": _number(vendor.get("review")),
+        "review_count": _integer(vendor.get("review_count")),
+        "review_user": _latest_reviews(vendor.get("review_user"), 10),
+        "jam_buka": _clean_str(vendor.get("jam_buka")),
+        "website": _first_text(vendor.get("website"), business.get("website")),
+        "telephone": _first_text(
+            vendor.get("telephone"), business.get("phone")
+        ),
+        "link_gmaps": _clean_str(vendor.get("link_gmaps")),
+        "place_id": place_id,
+        "source": source,
+        "location": {
+            "latitude": latitude,
+            "longitude": longitude,
+            "geo": {"type": "Point", "coordinates": [longitude, latitude]},
+            "address": _first_text(
+                business.get("formatted_address"), location.get("address")
+            ),
+            "city": _first_text(business.get("city"), location.get("city")),
+            "district_name": _first_text(
+                business.get("district_name"), location.get("district_name")
+            ),
+            "district_code": _first_text(
+                business.get("district_code"), location.get("district_code")
+            ),
+        },
+    }
+
+
+def format_ai_discovery_response(
+    full_response: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Konversi respons internal menjadi ``AiDiscoveryResponse`` + vendor_record."""
+    full = _dict(full_response)
+    status = str(full.get("status") or "")
+    message = _STATUS_MESSAGES.get(status, "Status rekomendasi tidak diketahui.")
+    recommendations = [
+        item for item in (full.get("recommendations") or []) if isinstance(item, Mapping)
+    ]
+    explanation = _dict(full.get("explanation"))
+    reasons = list(explanation.get("vendor_explanations") or [])
+
+    vendors = [
+        {
+            **_format_vendor(item, index, reasons),
+            "vendor_record": _vendor_record(item),
+        }
+        for index, item in enumerate(recommendations)
+    ]
+    business_statuses = [
+        _clean_str(_dict(item.get("business_enrichment")).get("status"))
+        for item in recommendations
+    ]
+    product_statuses = [
+        _clean_str(_dict(item.get("product_enrichment")).get("match_status"))
+        for item in recommendations
+    ]
+    shipping_statuses = [
+        _clean_str(_dict(item.get("shipping")).get("status"))
+        for item in recommendations
+    ]
+
+    payload = {
+        "request_id": str(full.get("request_id") or ""),
+        "status": status,
+        "message": message,
+        "summary": {
+            "total_vendors": len(vendors),
+            "recommendation": _limit_sentences(explanation.get("summary"), 3),
+        },
+        "vendors": vendors,
+        "metadata": {
+            "mode": "ai_discovery",
+            "business_enrichment": _overall_business(business_statuses),
+            "product_enrichment": _overall_product(product_statuses),
+            "shipping_enrichment": _overall_shipping(shipping_statuses),
+        },
+    }
+    return AiDiscoveryResponse.model_validate(payload).model_dump(mode="json")

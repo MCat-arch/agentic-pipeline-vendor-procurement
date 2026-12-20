@@ -32,7 +32,9 @@ from app.tools.district_tool import DistrictTool
 from app.tools.places_tool import (
     DETAILS_FIELD_MASK,
     ESSENTIAL_FIELD_MASK,
+    MAX_DISCOVERY_REVIEWS,
     GooglePlacesClient,
+    _normalize_reviews,
 )
 from app.tools.product_tool import (
     PRODUCT_EXTRACTION_SYSTEM_PROMPT,
@@ -296,6 +298,14 @@ async def test_places_details_parses_fields_without_places_prefix():
                 "nationalPhoneNumber": "021-555",
                 "websiteUri": "https://detail.example",
                 "regularOpeningHours": {"weekdayDescriptions": ["Senin: tutup"]},
+                "reviews": [
+                    {
+                        "rating": 5,
+                        "text": {"text": "Pelayanan cepat dan ramah."},
+                        "authorAttribution": {"displayName": "Aisyah"},
+                        "publishTime": "2026-01-01T00:00:00Z",
+                    }
+                ],
             },
         )
 
@@ -307,8 +317,71 @@ async def test_places_details_parses_fields_without_places_prefix():
     assert details["phone"] == "021-555"
     assert details["website"] == "https://detail.example"
     assert details["opening_hours"] == ["Senin: tutup"]
+    assert details["reviews"] == [
+        {
+            "nama": "Aisyah",
+            "foto_profil": None,
+            "rating": 5.0,
+            "isi_review": "Pelayanan cepat dan ramah.",
+            "tanggal_review": "2026-01-01T00:00:00Z",
+            "foto_ulasan": None,
+        }
+    ]
     assert quota.snapshot()["by_provider"]["google_places"]["success"] == 1
     await client.aclose()
+
+
+def test_normalize_reviews_keeps_only_ten_latest_with_dataset_keys():
+    raw_reviews = []
+    # Sengaja acak & 15 item: hanya 10 timestamp terbaru yang boleh lolos.
+    order = [15, 3, 11, 1, 7, 14, 5, 9, 2, 13, 6, 10, 4, 12, 8]
+    for day in order:
+        raw_reviews.append(
+            {
+                "authorAttribution": {
+                    "displayName": f"Reviewer {day}",
+                    "photoUri": f"https://foto.example/{day}.jpg",
+                },
+                "rating": 5 if day % 2 else 4,
+                "text": {"text": f"Ulasan hari ke-{day}"},
+                "originalText": {"text": "Teks asli"},
+                "publishTime": f"2026-01-{day:02d}T00:00:00Z",
+            }
+        )
+    raw_reviews.append(
+        {
+            "authorAttribution": {"displayName": "Tanpa Tanggal"},
+            "rating": 3,
+            "text": {"text": "Tidak punya timestamp"},
+        }
+    )
+
+    reviews = _normalize_reviews({"reviews": raw_reviews})
+
+    assert MAX_DISCOVERY_REVIEWS == 10
+    assert len(reviews) == 10
+    assert [item["tanggal_review"] for item in reviews] == [
+        f"2026-01-{day:02d}T00:00:00Z" for day in range(15, 5, -1)
+    ]
+    assert all("Tanpa Tanggal" != item["nama"] for item in reviews)
+    assert reviews[0] == {
+        "nama": "Reviewer 15",
+        "foto_profil": "https://foto.example/15.jpg",
+        "rating": 5.0,
+        "isi_review": "Ulasan hari ke-15",
+        "tanggal_review": "2026-01-15T00:00:00Z",
+        "foto_ulasan": None,
+    }
+    assert set(reviews[0]) == {
+        "nama",
+        "foto_profil",
+        "rating",
+        "isi_review",
+        "tanggal_review",
+        "foto_ulasan",
+    }
+    assert _normalize_reviews({"reviews": []}) == []
+    assert _normalize_reviews({}) == []
 
 
 @pytest.mark.asyncio
@@ -905,6 +978,46 @@ async def test_business_enrichment_fills_missing_fields_from_places_and_district
     assert stored_vendor["location"]["district_code"] == "MAPPED-CODE"
     assert stored_vendor["location"]["district_mapping_source"].startswith("local_reference")
     assert "district_resolved_at" in stored_vendor["location"]
+
+
+@pytest.mark.asyncio
+async def test_business_enrichment_fetches_places_reviews_for_external_vendor(mock_db):
+    repo = EnrichmentRepository(mock_db)
+    places = FakePlaces(
+        details={
+            "formatted_address": "Jl. Contoh No. 1, Surabaya",
+            "phone": "+6231000000",
+            "website": "https://vendor.example",
+            "reviews": [
+                {
+                    "nama": "Aisyah",
+                    "rating": 5,
+                    "isi_review": "Kardus tebal dan cepat.",
+                }
+            ],
+        }
+    )
+    service = EnrichmentService(
+        enrichment_repository=repo,
+        places_client=places,
+        district_tool=FakeDistrict(),
+    )
+    vendor = make_vendor(
+        id="gp:PLACE1",
+        place_id="PLACE1",
+        source="google_places",
+        review_user=None,
+    )
+    result = await service.business_enrichment(vendor=vendor, request=make_request())
+    assert places.calls == ["PLACE1"]
+    assert result["reviews"] == [
+        {"nama": "Aisyah", "rating": 5, "isi_review": "Kardus tebal dan cepat."}
+    ]
+
+    # Panggilan kedua memakai cache yang sudah memuat reviews.
+    second = await service.business_enrichment(vendor=vendor, request=make_request())
+    assert places.calls == ["PLACE1"]
+    assert second["reviews"] == result["reviews"]
 
 
 @pytest.mark.asyncio

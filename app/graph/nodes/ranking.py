@@ -70,7 +70,14 @@ async def rank_vendors(
     vendors_by_id = {str(v["id"]): v for v in valid_vendors}
     rows: list[dict[str, Any]] = []
     for row in ranked:
-        vendor = vendors_by_id.get(row.vendor_id, {})
+        vendor = dict(vendors_by_id.get(row.vendor_id, {}))
+        # Jarak yang dipakai ranking (dari koordinat user) harus menjadi jarak
+        # yang ditampilkan pada penjelasan dan respons publik. Tanpa ini,
+        # vendor Google Places tetap berjarak None dan vendor internal memakai
+        # kolom ``jarak`` statis dari dataset.
+        if row.distance_km is not None:
+            vendor["distance_km"] = row.distance_km
+            vendor["jarak"] = row.distance_km
         rows.append(
             {
                 **row.as_dict(),

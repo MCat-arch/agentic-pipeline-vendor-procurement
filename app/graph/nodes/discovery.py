@@ -1,4 +1,4 @@
-"""Node 5: Google Places fallback discovery bila vendor VALID kurang dari target."""
+"""Node 5: Google Places discovery untuk flow AI Discovery eksternal."""
 
 from typing import Any
 
@@ -12,11 +12,12 @@ from app.graph.state import ProcurementState
 async def discover_external_vendors(
     state: ProcurementState, config: RunnableConfig
 ) -> dict[str, Any]:
-    """Panggil provider discovery eksternal satu kali bila tersedia.
+    """Panggil provider discovery eksternal satu kali di awal flow discovery.
 
-    Provider belum dikonfigurasi bukan error fatal: node menandai
-    ``fallback_executed=True`` dengan daftar kosong agar alur berlanjut ke
-    keputusan ``no_recommendation`` / ranking seadanya.
+    Dipanggil langsung setelah ``validate_request`` (``valid_vendors`` kosong,
+    ``needed = target``). Provider belum dikonfigurasi bukan error fatal: node
+    menandai ``fallback_executed=True`` dengan daftar kosong agar alur berlanjut
+    ke keputusan ``no_recommendation``.
     """
     deps = get_dependencies(config)
     request = state.get("request") or {}

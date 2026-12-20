@@ -1,17 +1,17 @@
 {
   "product": {
-    "category": "sarung",
-    "keyword": "sarung",
+    "category": "kardus",
+    "keyword": "kardus",
     "specifications": {},
-    "quantity": 2,
+    "quantity": 10,
     "unit": "pcs"
   },
   "user_location": {
-    "latitude": -7.2575,
-    "longitude": 112.7521,
-    "address_text": "Surabaya"
+    "latitude": -6.919932,
+    "longitude": 107.646475,
+    "address_text": "Bandung"
   },
-  "max_distance_km": 15,
+  "max_distance_km": 25,
   "top_k": 3,
   "weights": {
     "distance": 0.4,

@@ -28,7 +28,9 @@ from app.schemas.response import RecommendationExplanation
 def _structured_distance_km(item: dict[str, Any]) -> float | None:
     """Jarak terstruktur yang sama dengan ``location.distance_km`` publik."""
     vendor = item.get("vendor") or {}
-    raw = vendor.get("jarak")
+    raw = vendor.get("distance_km")
+    if raw is None:
+        raw = vendor.get("jarak")
     if raw is None or isinstance(raw, bool):
         return None
     try:
@@ -414,23 +416,31 @@ async def _build_review_summaries(
     language: str,
     summarizer: Any,
     request_id: str | None = None,
+    business_results: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """Ringkasan review per vendor; tidak pernah menggagalkan respons.
 
     Vendor tanpa review tidak dikirim ke LLM dan langsung mendapat keterangan
     deterministik agar LLM tidak mengarang kesimpulan.
     """
+    business_results = business_results or {}
     vendor_payloads: list[dict[str, Any]] = []
     for row in selected:
         vendor_id = str(row.get("vendor_id") or "")
         if not vendor_id:
             continue
         vendor = row.get("vendor") or {}
+        reviews = extract_usable_reviews(vendor.get("review_user"))
+        if not reviews:
+            # Vendor Google Places tidak memiliki review_user di kandidat awal;
+            # teks ulasan (maks. 5) diambil lewat Business Enrichment.
+            business = business_results.get(vendor_id) or {}
+            reviews = extract_usable_reviews(business.get("reviews"))
         vendor_payloads.append(
             {
                 "vendor_id": vendor_id,
                 "nama_toko": vendor.get("nama_toko"),
-                "reviews": extract_usable_reviews(vendor.get("review_user")),
+                "reviews": reviews,
             }
         )
 
@@ -498,6 +508,7 @@ async def synthesize_response(
             language=language,
             summarizer=deps.review_summarizer,
             request_id=request_id,
+            business_results=state.get("business_enrichment_results") or {},
         )
     )
 

@@ -11,8 +11,9 @@ Semua endpoint `/api/v1/*` wajib Bearer token `ORCHESTRATOR_SERVICE_TOKEN` denga
 | Method | Endpoint | Fungsi | Akses |
 | :---: | :--- | :--- | :--- |
 | `GET` | `/health` | Liveness minimal, persis `{"status":"ok"}` tanpa ping DB atau detail model | Publik |
-| `POST` | `/api/v1/recommendations` | Menjalankan pipeline rekomendasi (validasi `UserRequestSchema`) | Bearer token |
+| `POST` | `/api/v1/recommendations` | Menjalankan pipeline rekomendasi internal only (`top_k` dipaksa `1`) | Bearer token |
 | `GET` | `/api/v1/recommendations/{request_id}` | Mengambil hasil rekomendasi / status proses tersimpan | Bearer token |
+| `POST` | `/api/v1/ai-discovery` | Menjalankan full pipeline AI Discovery dari Google Places (`top_k` default/maks `3`, tanpa auto-save ke `vendors`) | Bearer token |
 | `GET` | `/api/v1/vendors/{vendor_id}` | Mengambil profil & data kurasi/enrichment vendor tersimpan | Bearer token |
 | `POST` | `/api/v1/shipping/quotes` | Menghitung quote pengiriman untuk 1 vendor (testing/internal) | Bearer token |
 | `GET` | `/api/v1/health` | Status kesehatan API, koneksi MongoDB, & status model loaded | Bearer token |
@@ -27,6 +28,16 @@ Alias transisi `/api/v1/recommend`, `/api/v1/recommend/{request_id}`, dan `/api/
 - **Siap migrasi Async (`202 Accepted`):** Setiap request membuat UUID domain dan mencatatnya di `recommendation_logs` dengan status `processing` / `completed` / `failed`. Jika pengujian latensi enrichment sering melampaui 30 detik, endpoint dapat diubah mengembalikan `202 Accepted` + `request_id` dan frontend melakukan polling ke `GET /api/v1/recommendations/{request_id}` tanpa mengubah kontrak respons akhir.
 - **Satu penulis log:** hanya `RecommendationService` yang membuat log `processing` lalu melakukan satu update terminal. Node graph (`build_response`) tidak menulis `recommendation_logs`; endpoint `GET` hanya membaca.
 - **Kegagalan:** error runner disanitasi menjadi `processing_error` generik tanpa membocorkan pesan exception internal. Kegagalan create/update log dicatat tanpa retry tulis ganda dan tidak mengubah hasil utama.
+
+### 1.1.1 Kontrak `POST /api/v1/ai-discovery`
+- **Auth:** sama dengan `/api/v1/recommendations`, wajib `Authorization: Bearer <ORCHESTRATOR_SERVICE_TOKEN>`; gagal `401 {"detail":"Not authenticated"}`.
+- **Request:** `UserRequestSchema`. `top_k` default `3` dan maksimal `3` (nilai `> 3` ditolak `422`); `top_k` di luar rentang saat runtime di-clamp ke `1..3`.
+- **Pipeline:** `validate_request` -> `discover_external_vendors` (Google Places) -> `normalize_candidates` -> `curate_vendors` -> `rank_vendors` -> `freeze_recommendations` -> `enrich_stage_a` -> `enrich_stage_b_shipping` -> `validate_enrichment` -> `synthesize_response` -> `build_response`. Tidak ada pembacaan `$vectorSearch` internal dan tidak ada auto-save ke koleksi `vendors`.
+- **Log:** dicatat oleh `RecommendationService` ke `recommendation_logs` dengan penanda `_route: "ai_discovery"` pada request dan `metadata.mode: "ai_discovery"` pada respons.
+- **Respons:** `AiDiscoveryResponse` (`request_id`, `status`, `message`, `summary`, `vendors`, `metadata`). Setiap item `vendors` adalah `PublicVendor` ringkas ditambah `vendor_record` berisi 13 kolom standar dataset (`id`, `keyword`, `nama_toko`, `tipe_toko`, `keakuratan`, `jarak`, `review`, `review_count`, `review_user`, `jam_buka`, `website`, `telephone`, `link_gmaps`) + `place_id`, `source`, dan `location` dengan `geo` GeoJSON `{"type":"Point","coordinates":[longitude, latitude]}`.
+- **Review:** `vendor_record.review_user` memuat maksimal 10 review terbaru yang diurutkan menurun berdasarkan `tanggal_review`; tiap review memakai 6 key (`nama`, `foto_profil`, `rating`, `isi_review`, `tanggal_review`, `foto_ulasan`). Serializer juga memotong ulang maksimal 10 item sebagai defense-in-depth.
+- **Status HTTP:** `200` untuk `success` / `partial_success` / `no_recommendation`, `422` untuk validasi, `500` untuk `processing_error`.
+- **Catatan backend utama:** saat insert `vendor_record` ke `vendors`, tambahkan `embedding_text`, `embedding` (384 dimensi), dan `updated_at` agar vendor baru ikut terindeks Atlas Vector Search; gunakan unique index `id` / sparse unique `place_id` untuk mencegah duplikasi.
 
 ### 1.2 Aturan Penentuan `ApiResponseStatus`
 - `success`: Minimal 1 rekomendasi tersedia dan seluruh task enrichment pada vendor terpilih selesai tanpa kegagalan/skip kritis.

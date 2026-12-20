@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import pytest
 
 from app.config import get_settings
-from app.graph.builder import build_graph
+from app.graph.builder import build_discovery_graph, build_graph
 from app.graph.deps import GraphDependencies
 from app.graph.nodes.synthesis import (
     _build_fallback_explanation,
@@ -172,6 +172,52 @@ async def invoke_graph(request, deps, request_id="req-test"):
     )
 
 
+async def invoke_discovery_graph(request, deps, request_id="req-discovery"):
+    graph = build_discovery_graph()
+    return await graph.ainvoke(
+        {"request": request, "request_id": request_id},
+        config={"configurable": {"deps": deps}, "recursion_limit": 30},
+    )
+
+
+class ReadOnlyVendorRepository(FakeVendorRepository):
+    """Repository internal yang gagal bila flow discovery mencoba menulis vendor."""
+
+    async def upsert_vendor(self, *args, **kwargs):
+        raise AssertionError("AI discovery tidak boleh menulis ke koleksi vendors")
+
+    async def update_district(self, *args, **kwargs):
+        raise AssertionError("AI discovery tidak boleh menulis ke koleksi vendors")
+
+
+def external_vendor(index, **overrides):
+    base = dict(
+        keyword="sarung",
+        nama_toko="Aisyah Sarung Premium",
+        tipe_toko="Toko Pakaian",
+        place_id=f"PLACE{index}",
+        source="google_places",
+        business_status="OPERATIONAL",
+        types=["clothing_store"],
+        review=4.9 - index * 0.1,
+        review_count=100 - index,
+        review_user=[
+            {
+                "nama": f"Reviewer {index}",
+                "foto_profil": None,
+                "rating": 5,
+                "isi_review": f"Ulasan terbaru vendor {index}.",
+                "tanggal_review": "2026-12-10T04:20:00Z",
+                "foto_ulasan": None,
+            }
+        ],
+        lat=-7.26 - index * 0.001,
+        lon=112.75 + index * 0.001,
+    )
+    base.update(overrides)
+    return valid_vendor(f"gp:PLACE{index}", **base)
+
+
 def signature(response):
     return [
         (item["vendor_id"], item["rank"], item["ranking_score"])
@@ -331,7 +377,7 @@ async def test_graph_success_end_to_end():
 
 
 @pytest.mark.asyncio
-async def test_graph_fallback_runs_once_and_dedupes_against_internal():
+async def test_graph_main_flow_never_calls_external_discovery():
     repo = FakeVendorRepository(
         [
             valid_vendor("V1", place_id="place-shared", review=4.9, review_count=80),
@@ -342,64 +388,38 @@ async def test_graph_fallback_runs_once_and_dedupes_against_internal():
 
     async def discovery(*, request, needed, valid_count):
         discovery_calls.append({"needed": needed, "valid_count": valid_count})
-        return [
-            # Duplikat id + place_id dari kandidat internal.
-            valid_vendor(
-                "V1",
-                place_id="place-shared",
-                source="google_places",
-                business_status="OPERATIONAL",
-                types=["clothing_store"],
-            ),
-            # Id berbeda tapi place_id sama -> tetap duplikat.
-            valid_vendor("EXT-DUP", place_id="place-shared", source="google_places"),
-            # Kandidat eksternal baru yang VALID.
-            valid_vendor(
-                "EXT-NEW",
-                place_id="place-new",
-                source="google_places",
-                business_status="OPERATIONAL",
-                types=["clothing_store"],
-                review=4.6,
-                review_count=40,
-                lat=-7.265,
-                lon=112.755,
-            ),
-        ]
+        return [external_vendor(1)]
 
-    curation_repo = FakeCurationRepository()
-    deps = make_deps(repo, discovery=discovery, curation_repo=curation_repo)
+    deps = make_deps(repo, discovery=discovery)
 
     state = await invoke_graph(make_request(top_k=3), deps)
     response = state["final_response"]
 
-    # Internal VALID = 1 < target 3 -> fallback satu kali; hasil akhir 2 VALID.
-    assert len(discovery_calls) == 1
-    assert discovery_calls[0] == {"needed": 2, "valid_count": 1}
-    assert state["fallback_executed"] is True
+    # Internal VALID = 1 < target 3: tetap tanpa fallback Google Places.
+    assert discovery_calls == []
+    assert state["fallback_executed"] is False
+    assert "discover_external_vendors" not in node_names(state)
+    assert node_names(state) == [
+        "validate_request",
+        "retrieve_internal_vendors",
+        "normalize_candidates",
+        "curate_vendors",
+        "rank_vendors",
+        "freeze_recommendations",
+        "enrich_stage_a",
+        "enrich_stage_b_shipping",
+        "validate_enrichment",
+        "synthesize_response",
+        "build_response",
+    ]
+    # Ranking seadanya atas vendor internal yang VALID.
+    assert [r["vendor_id"] for r in response["recommendations"]] == ["V1"]
     assert response["status"] == "partial_success"
-    assert [r["vendor_id"] for r in response["recommendations"]] == ["V1", "EXT-NEW"]
-    assert response["metadata"]["fallback_executed"] is True
-
-    # Deduplikasi: V1 dan EXT-DUP tidak menambah identitas.
-    normalization = state["retrieval_metadata"]["normalization"]
-    assert normalization["duplicate_count"] == 2
-    assert normalization["normalized_count"] == 3
-    candidate_ids = [c["id"] for c in state["candidates"]]
-    assert sorted(candidate_ids) == ["EXT-NEW", "V1", "V2"]
-
-    # Loop kedua hanya mengevaluasi kandidat baru; vendor lama cache-hit.
-    assert node_names(state).count("normalize_candidates") == 2
-    assert node_names(state).count("curate_vendors") == 2
-    assert state["curation_metadata"]["evaluated_now"] == 1
-    assert state["curation_metadata"]["cache_hits"] == 2
-    assert state["curation_metadata"]["valid_count"] == 2
-    assert len(curation_repo.rows) == 3
-    assert len(state["curated_vendors"]) == 3
+    assert response["metadata"]["fallback_executed"] is False
 
 
 @pytest.mark.asyncio
-async def test_graph_zero_valid_after_fallback_returns_no_recommendation():
+async def test_graph_main_flow_zero_valid_returns_no_recommendation_without_discovery():
     repo = FakeVendorRepository(
         [
             vendor_doc(
@@ -414,19 +434,7 @@ async def test_graph_zero_valid_after_fallback_returns_no_recommendation():
 
     async def discovery(*, request, needed, valid_count):
         discovery_calls.append(needed)
-        # Kandidat Google Places tanpa nama kena guardrail nama kosong.
-        return [
-            {
-                "id": "EXT-1",
-                "keyword": "",
-                "nama_toko": "",
-                "source": "google_places",
-                "place_id": "place-empty",
-                "location": {"latitude": -7.26, "longitude": 112.75},
-                "business_status": "OPERATIONAL",
-                "types": ["store"],
-            }
-        ]
+        return [external_vendor(1, keyword="kardus bekas")]
 
     deps = make_deps(repo, discovery=discovery)
     request = make_request(top_k=2)
@@ -441,21 +449,117 @@ async def test_graph_zero_valid_after_fallback_returns_no_recommendation():
     state = await invoke_graph(request, deps)
     response = state["final_response"]
 
-    assert len(discovery_calls) == 1
+    assert discovery_calls == []
     assert response["status"] == "no_recommendation"
     assert response["recommendations"] == []
     assert response["explanation"] is None
+    assert "discover_external_vendors" not in node_names(state)
     assert "rank_vendors" not in node_names(state)
     assert "enrich_stage_a" not in node_names(state)
-    assert node_names(state)[-1] == "build_response"
+    assert node_names(state) == [
+        "validate_request",
+        "retrieve_internal_vendors",
+        "normalize_candidates",
+        "curate_vendors",
+        "build_response",
+    ]
 
     by_id = {c["vendor_id"]: c for c in state["curated_vendors"]}
     assert by_id["BAD-INTERNAL"]["status"] == "INVALID"
-    assert by_id["EXT-1"]["status"] == "INVALID"
-    assert by_id["EXT-1"]["model_version"] == "1.0.0"
-    assert by_id["EXT-1"]["alasan_evaluasi"] == "Gagal: Nama toko kosong"
-    assert by_id["EXT-1"]["confidence"] == 1.0
+    assert by_id["BAD-INTERNAL"]["model_version"] == "1.0.0"
     assert state["valid_vendors"] == []
+
+
+@pytest.mark.asyncio
+async def test_discovery_graph_runs_full_external_pipeline_without_vendor_writes():
+    repo = ReadOnlyVendorRepository()
+    discovery_calls = []
+
+    async def discovery(*, request, needed, valid_count):
+        discovery_calls.append({"needed": needed, "valid_count": valid_count})
+        return [external_vendor(1), external_vendor(2), external_vendor(3)]
+
+    deps = make_deps(
+        repo,
+        discovery=discovery,
+        business=business_success,
+        product=product_success,
+        shipping=shipping_success,
+        synthesis=synthesis_success,
+    )
+
+    state = await invoke_discovery_graph(make_request(top_k=3), deps)
+    response = state["final_response"]
+
+    assert discovery_calls == [{"needed": 3, "valid_count": 0}]
+    assert state["fallback_executed"] is True
+    assert node_names(state) == [
+        "validate_request",
+        "discover_external_vendors",
+        "normalize_candidates",
+        "curate_vendors",
+        "rank_vendors",
+        "freeze_recommendations",
+        "enrich_stage_a",
+        "enrich_stage_b_shipping",
+        "validate_enrichment",
+        "synthesize_response",
+        "build_response",
+    ]
+    # Sumber hanya eksternal: tidak ada vector/geo search internal.
+    assert repo.vector_calls == []
+    assert repo.geo_calls == []
+    assert response["status"] == "success"
+    assert [r["rank"] for r in response["recommendations"]] == [1, 2, 3]
+    assert {r["vendor_id"] for r in response["recommendations"]} == {
+        "gp:PLACE1",
+        "gp:PLACE2",
+        "gp:PLACE3",
+    }
+    assert response["metadata"]["fallback_executed"] is True
+    assert state["curation_metadata"]["valid_count"] == 3
+
+
+@pytest.mark.asyncio
+async def test_discovery_graph_unconfigured_provider_returns_no_recommendation():
+    repo = ReadOnlyVendorRepository()
+    deps = make_deps(repo, discovery=None)
+
+    state = await invoke_discovery_graph(make_request(top_k=3), deps)
+    response = state["final_response"]
+
+    assert response["status"] == "no_recommendation"
+    assert response["recommendations"] == []
+    assert node_names(state) == [
+        "validate_request",
+        "discover_external_vendors",
+        "normalize_candidates",
+        "curate_vendors",
+        "build_response",
+    ]
+    assert state["retrieval_metadata"]["discovery"]["status"] == "not_configured"
+    assert state["errors"][0]["type"] == "provider_not_configured"
+
+
+@pytest.mark.asyncio
+async def test_discovery_graph_validation_error_skips_discovery():
+    calls = []
+
+    async def discovery(*, request, needed, valid_count):
+        calls.append(needed)
+        return []
+
+    deps = make_deps(FakeVendorRepository(), discovery=discovery)
+    request = make_request(top_k=3)
+    request["weights"] = {"distance": 0.9, "rating": 0.9, "review_count": 0.9}
+
+    state = await invoke_discovery_graph(request, deps)
+    response = state["final_response"]
+
+    assert calls == []
+    assert response["status"] == "validation_error"
+    assert response["recommendations"] == []
+    assert node_names(state) == ["validate_request", "build_response"]
 
 
 @pytest.mark.asyncio
@@ -622,7 +726,8 @@ async def test_graph_llm_cannot_regenerate_ranking_rating_or_distance():
     first_reason = explanation["vendor_explanations"][0]
     assert "peringkat 1 dari 2" in first_reason
     assert "rating Google Maps 4,8 dari 100 ulasan" in first_reason
-    assert "berjarak 2,4 km dari lokasi Anda" in first_reason
+    # Jarak yang ditampilkan mengikuti koordinat user (bukan kolom jarak statis 2.4).
+    assert "berjarak 0,362 km dari lokasi Anda" in first_reason
     assert "99 km" not in first_reason
     assert "1,0" not in first_reason
     assert explanation["limitations"] == ["Catatan batas dari LLM."]
@@ -786,6 +891,62 @@ async def test_graph_review_summary_failure_keeps_status_and_notes():
     assert "review_user" not in vendor
     assert "belum dapat dibuat" in vendor["review_summary"]
     assert response["metadata"]["error_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_graph_review_summary_uses_places_reviews_from_business_enrichment():
+    docs = [
+        valid_vendor(
+            "gp:PLACE1",
+            keyword="kardus",
+            nama_toko="Toko Kardus Google",
+            place_id="PLACE1",
+            source="google_places",
+            business_status="OPERATIONAL",
+            types=["store"],
+            review_user=None,
+        ),
+    ]
+
+    async def business_with_reviews(*, vendor, request):
+        data = await business_success(vendor=vendor, request=request)
+        data["reviews"] = [
+            {"nama": "A", "rating": 5, "isi_review": "Kardus tebal dan cepat."}
+        ]
+        return data
+
+    seen = {}
+
+    async def summarize_reviews(*, vendors, language, request_id=None):
+        seen["vendors"] = vendors
+        return {item["vendor_id"]: "Pelanggan memuji kardus tebal dan pengiriman cepat." for item in vendors}
+
+    deps = make_deps(
+        FakeVendorRepository(docs),
+        business=business_with_reviews,
+        product=product_success,
+        shipping=shipping_success,
+        synthesis=synthesis_success,
+        review_summarizer=summarize_reviews,
+    )
+    request = make_request(top_k=1)
+    request["product"] = {
+        "category": "kardus",
+        "keyword": "kardus",
+        "specifications": {},
+        "quantity": 1,
+        "unit": "pcs",
+    }
+    state = await invoke_graph(request, deps)
+    response = state["final_response"]
+
+    assert response["status"] == "success"
+    vendor = response["recommendations"][0]["vendor"]
+    assert vendor["review_summary"] == (
+        "Pelanggan memuji kardus tebal dan pengiriman cepat."
+    )
+    sent = {item["vendor_id"]: item for item in seen["vendors"]}
+    assert sent["gp:PLACE1"]["reviews"][0]["isi_review"] == "Kardus tebal dan cepat."
 
 
 @pytest.mark.asyncio

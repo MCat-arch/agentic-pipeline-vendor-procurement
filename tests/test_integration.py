@@ -20,7 +20,7 @@ def test_resolve_asset_path_anchors_to_package_root(monkeypatch, tmp_path: Path)
 
 def test_get_orchestrator_routers_defaults():
     routers = get_orchestrator_routers()
-    assert len(routers) == 4
+    assert len(routers) == 5
 
 
 def test_startup_orchestrator_loads_models():

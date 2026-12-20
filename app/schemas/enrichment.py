@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Any, Optional
 from pydantic import BaseModel, Field
 
 from app.schemas.enums import EnrichmentTaskStatus
@@ -14,5 +14,7 @@ class BusinessEnrichmentSchema(BaseModel):
     business_status: Optional[str] = None
     district_code: Optional[str] = None
     district_name: Optional[str] = None
+    # Teks ulasan dari Google Places Details (bukan bagian respons publik).
+    reviews: list[dict[str, Any]] = Field(default_factory=list)
     provenance: Optional[ProvenanceRecord] = None
     error_reason: Optional[str] = None

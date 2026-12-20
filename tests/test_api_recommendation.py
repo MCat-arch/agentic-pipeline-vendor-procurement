@@ -94,6 +94,32 @@ def _set_overrides(api_app, logs, runner):
     api_app.dependency_overrides[get_log_repository] = lambda: logs
 
 
+def test_post_recommendations_forces_top_k_one(api_app, auth_headers):
+    seen = {}
+
+    async def fake_runner(request_data, *, request_id):
+        seen["top_k"] = request_data["top_k"]
+        return response_payload(request_id, "no_recommendation")
+
+    logs = RecordingLogRepository()
+    _set_overrides(api_app, logs, fake_runner)
+    try:
+        with TestClient(api_app) as client:
+            response = client.post(
+                "/api/v1/recommendations",
+                json=valid_payload(top_k=3),
+                headers=auth_headers,
+            )
+    finally:
+        api_app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert seen["top_k"] == 1
+    # Payload yang tercatat di log juga memakai top_k efektif = 1.
+    request_id = response.json()["request_id"]
+    assert logs.docs[request_id]["request"]["top_k"] == 1
+
+
 def test_post_recommendations_rejects_invalid_payload_before_runner(
     api_app, auth_headers
 ):

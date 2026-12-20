@@ -80,7 +80,10 @@ async def recommend(
     service: RecommendationService = Depends(get_recommendation_service),
 ) -> JSONResponse:
     """Jalankan pipeline rekomendasi secara sinkron (sync-first, docs/05 §1.1)."""
-    result = await service.submit(payload.model_dump(mode="json"))
+    # Flow utama selalu meminta maksimal 1 vendor (internal only).
+    payload_dict = payload.model_dump(mode="json")
+    payload_dict["top_k"] = 1
+    result = await service.submit(payload_dict)
     try:
         api_status = ApiResponseStatus(str(result.get("status")))
     except ValueError:

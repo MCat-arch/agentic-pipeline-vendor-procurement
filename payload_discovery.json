@@ -1,0 +1,27 @@
+{
+  "product": {
+    "category": "kardus",
+    "keyword": "kardus",
+    "specifications": {},
+    "quantity": 10,
+    "unit": "pcs"
+  },
+  "user_location": {
+    "latitude": -6.919932,
+    "longitude": 107.646475,
+    "address_text": "Bandung"
+  },
+  "max_distance_km": 25,
+  "top_k": 3,
+  "weights": {
+    "distance": 0.4,
+    "rating": 0.3,
+    "review_count": 0.3
+  },
+  "shipping": {
+    "enabled": true,
+    "weight_per_unit_gram": 500,
+    "item_value_idr": 200000
+  },
+  "language": "id"
+}

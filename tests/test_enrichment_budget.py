@@ -145,9 +145,14 @@ def test_stage_b_honors_settings_shipping_timeout():
 
 
 def test_places_field_masks_request_fields_used_by_normalizers():
-    for field in ("places.businessStatus", "places.types", "places.primaryTypeDisplayName"):
+    for field in (
+        "places.businessStatus",
+        "places.types",
+        "places.primaryTypeDisplayName",
+        "places.reviews",
+    ):
         assert field in ESSENTIAL_FIELD_MASK
-    for field in ("businessStatus", "types", "primaryTypeDisplayName"):
+    for field in ("businessStatus", "types", "primaryTypeDisplayName", "reviews"):
         assert field in DETAILS_FIELD_MASK
     # Details tidak boleh memakai prefix "places.".
     assert not DETAILS_FIELD_MASK.startswith("places.")
